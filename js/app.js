@@ -520,7 +520,7 @@ function route(keepScroll) {
   document.body.classList.toggle('testing', authed && a === 'test');
   document.querySelectorAll('[data-nav]').forEach(el => el.classList.toggle('on',
     (el.dataset.nav === 'home' && (!a || a === 'subject' || a === 'paper')) || (el.dataset.nav === 'boards' && (a === 'boards' || a === 'board' || a === 'track' || a === 'group' || a === 'class')) || (el.dataset.nav === 'about' && a === 'about') || el.dataset.nav === a ||
-    (el.dataset.nav === 'progress' && a === 'report') || (el.dataset.nav === 'history' && a === 'result')));
+    (el.dataset.nav === 'progress' && (a === 'report' || a === 'subject-report')) || (el.dataset.nav === 'history' && a === 'result')));
   const onTab = document.querySelector('.topbar nav a.on');
   if (onTab && onTab.parentNode.scrollWidth > onTab.parentNode.clientWidth) onTab.parentNode.scrollLeft = onTab.offsetLeft - (onTab.parentNode.clientWidth - onTab.offsetWidth) / 2;
   if (!keepScroll) window.scrollTo(0, 0);
@@ -531,7 +531,7 @@ function route(keepScroll) {
   else if (!landed) { setLanded(true); return go('#/boards'); }
   /* a link to something that belongs to another board (a paper, a result, a running test) switches to that board first */
   { const A = (a === 'result' || a === 'report') ? rawAttempts().find(x => x.id === b) : a === 'test' ? active() : null;
-    const tb = a === 'paper' ? boardOfPaper(decodeURIComponent(b || '')) : a === 'subject' ? boardOfSubject(b) : A ? boardOfPaper(A.paperId) : null;
+    const tb = a === 'paper' ? boardOfPaper(decodeURIComponent(b || '')) : a === 'subject' || a === 'subject-report' ? boardOfSubject(b) : A ? boardOfPaper(A.paperId) : null;
     if (tb && tb !== ACTIVE && switchBoard(tb)) return; }
   if (a === 'profile') return viewProfile();
   if (!a) return viewHome();
@@ -541,6 +541,7 @@ function route(keepScroll) {
   if (a === 'result') return viewResult(b);
   if (a === 'history') return viewHistory();
   if (a === 'progress') return viewProgress();
+  if (a === 'subject-report') return viewSubjectReport(b);
   if (a === 'report') return viewReport(b);
   if (a === 'pattern') return viewPattern(b);
   if (a === 'boards') return viewTracks();
@@ -758,12 +759,13 @@ function viewBoard(key) {
 
 function viewSubject(key) {
   const s = subj(key); if (!s) return viewHome();
-  const ps = PAPERS.filter(p => p.subject === key);
+  const ps = PAPERS.filter(p => p.subject === key), mine = collect().filter(x => x.key === key).length;
   app.innerHTML = `
   <div class="crumbs">${boardTrail()} › <a href="#/class/${ACTIVE}">${esc((boardOf(ACTIVE) || {}).cls || 'Subjects')}</a> › ${esc(s.name)}</div>
   <h1>${s.icon} ${esc(s.name)}</h1>
   <p class="muted">${esc(s.blurb)}</p>
   
+  ${mine ? `<p><a class="btn" href="#/subject-report/${s.key}">📊 My report for this subject</a> <span class="small muted">Tests taken: <b>${mine}</b></span></p>` : ''}
   <div class="tabs"><button class="tab on" data-t="mock">Mock tests</button><button class="tab" data-t="pyq">Previous-year papers</button><button class="tab" data-t="pat">Pattern & chapters</button></div>
   <div id="tabbody"></div>`;
   const body = document.getElementById('tabbody');
@@ -1401,6 +1403,44 @@ function viewResult(id) {
   summary(); review(); runAI();
 }
 
+/* ---------- deleting a result needs a password ----------
+   Only a salted hash is kept here. This locks the button on the site; it is not a server-side rule. */
+const DEL_KEY = { salt: 'd676585ea5b052052003b46b5b8bcb1f', iterations: 210000, hash: '69f79f3c2540a0f741f3fbb45f1a45e1d553750651a3608f747873813d46e3b2' };
+async function delAllowed(pw) {
+  if (!(window.crypto && crypto.subtle)) return false;
+  const bytes = h => Uint8Array.from(h.match(/../g).map(x => parseInt(x, 16)));
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+  const out = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: bytes(DEL_KEY.salt), iterations: DEL_KEY.iterations, hash: 'SHA-256' }, k, 256);
+  return [...new Uint8Array(out)].map(x => x.toString(16).padStart(2, '0')).join('') === DEL_KEY.hash;
+}
+const closeAsk = () => { const m = document.getElementById('delmodal'); if (m) m.remove(); };
+window.addEventListener('hashchange', closeAsk);
+function askDelete(id) {
+  closeAsk();
+  const m = document.createElement('div'); m.id = 'delmodal'; m.className = 'modal';
+  m.innerHTML = `<div class="card mbox" role="dialog" aria-modal="true" aria-labelledby="delh">
+    <h3 id="delh" style="margin-top:0">Enter your password</h3>
+    <input class="ans" type="password" id="delpw" aria-labelledby="delh" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="small anote" id="delmsg" role="alert"></div>
+    <div class="btnrow"><button class="btn" id="delno">Cancel</button><button class="btn danger" id="delyes">Delete</button></div></div>`;
+  document.body.appendChild(m);
+  const box = m.querySelector('#delpw'), yes = m.querySelector('#delyes'), msg = m.querySelector('#delmsg');
+  const submit = async () => {
+    if (yes.disabled || !box.value) return;
+    yes.disabled = true; msg.textContent = '';
+    const ok = await delAllowed(box.value.trim()).catch(() => false);
+    if (!m.isConnected) return;   // cancelled while checking
+    if (!ok) { yes.disabled = false; msg.textContent = 'Incorrect password.'; box.value = ''; box.focus(); return; }
+    closeAsk();
+    saveAttempts(rawAttempts().filter(a => a.id !== id)); viewHistory();
+  };
+  yes.onclick = submit;
+  box.onkeydown = e => { if (e.key === 'Enter') submit(); else if (e.key === 'Escape') closeAsk(); };
+  m.querySelector('#delno').onclick = closeAsk;
+  m.onclick = e => { if (e.target === m) closeAsk(); };
+  box.focus();
+}
+
 /* ---------- history ---------- */
 function viewHistory() {
   const arr = attempts();
@@ -1412,7 +1452,7 @@ function viewHistory() {
       <td class="right nowrap"><a class="btn sm" href="#/result/${a.id}">View</a> <a class="btn sm" href="#/report/${a.id}">Report</a> <button class="btn sm danger" data-del="${a.id}">Delete</button></td></tr>`; }).join('')}</table></div></div>`
     : '<div class="card empty">You have not taken any test yet.<br><br><a class="btn pri" href="#/">Pick a subject</a></div>');
   const csv = document.getElementById('csv'); if (csv) csv.onclick = exportCSV;
-  app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { if (confirm('Delete this result permanently?')) { saveAttempts(rawAttempts().filter(a => a.id !== b.dataset.del)); viewHistory(); } });
+  app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => askDelete(b.dataset.del));
 }
 
 function exportCSV() {
@@ -1527,7 +1567,7 @@ function activityCards(list) {
   const bestPart = parts.filter(p => p.c >= 2).sort((a, b) => b.avg - a.avg)[0];
   const subRows = subjectStats(list).map(x => {
     const xs = list.filter(y => y.key === x.s.key), secs = xs.reduce((a, y) => a + y.r.secsTaken, 0), c = xs.reduce((a, y) => a + y.r.correct, 0), w = xs.reduce((a, y) => a + y.r.wrong, 0), g = xs.reduce((a, y) => a + y.r.got, 0);
-    return `<tr><td>${x.s.icon} ${esc(x.s.name)}</td><td>${x.n}</td><td class="nowrap">${dur(secs)}</td><td class="nowrap">${dur(secs / x.n)}</td><td>${c + w ? fmt(Math.round(c / (c + w) * 100)) + '%' : '–'}</td><td>${secs > 0 ? fmt(Math.round(g / (secs / 60) * 100) / 100) : '–'}</td></tr>`;
+    return `<tr><td>${x.s.icon} <a href="#/subject-report/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td class="nowrap">${dur(secs)}</td><td class="nowrap">${dur(secs / x.n)}</td><td>${c + w ? fmt(Math.round(c / (c + w) * 100)) + '%' : '–'}</td><td>${secs > 0 ? fmt(Math.round(g / (secs / 60) * 100) / 100) : '–'}</td></tr>`;
   }).join('');
   return `<div class="card" style="margin-bottom:16px"><h3>Streaks &amp; activity</h3>
     <div class="kpis" style="min-width:0;margin-bottom:12px">${tile('🔥 ' + sk.cur, sk.cur ? 'day streak' + (sk.today ? '' : ' — test today to keep it') : 'day streak — start one today')}${tile('🏆 ' + sk.longest, 'longest streak (days)')}${tile(sk.active, 'active days')}${tile(sk.last30 + ' / 30', 'days active, last 30')}</div>
@@ -1567,19 +1607,107 @@ function viewProgress() {
   ${list.length ? `
   <div class="kpis" style="margin:16px 0"><div class="kpi"><b>${list.length}</b>tests taken</div><div class="kpi"><b>${fmt(avg)}%</b>average score</div>
     <div class="kpi"><b>${fmt(Math.max(...all))}%</b>best score</div><div class="kpi"><b>${ss.length} / ${SUBJECTS.length}</b>subjects tried</div></div>
+  ${subjectCards(ss)}
   ${activityCards(list)}
   <div class="grid g2 fit">
     <div class="card"><h3>Score trend (all tests, oldest → latest)</h3>${trendSvg(list.slice(-20).map(x => ({ v: x.r.pct, t: x.P.title, d: x.a.submittedAt })), 560, 190)}<p class="small muted" style="margin:4px 0 0">Red dashed line = pass mark (${BOARD.passPercent}%). Shows up to the last 20 tests.</p></div>
     <div class="card"><h3>Focus first — weakest chapters</h3>${weak.length ? `<div class="tscroll"><table class="wk">${weak.slice(0, 8).map(w => `<tr><td>${esc(w.k)}<div class="small muted">${esc(w.s.name)}</div></td><td class="nowrap">${fmt(w.p)}%</td><td style="min-width:70px">${bar(w.got, w.tot)}</td><td class="right"><button class="btn sm" data-prac="${esc(w.s.key)}" data-chap="${esc(w.k)}" title="A short drill on this chapter">Practice ›</button></td></tr>`).join('')}</table></div><p class="small muted" style="margin:8px 0 0">Each button builds a drill of up to 12 questions from that chapter, new questions first.</p>` : '<p class="muted">Not enough data yet.</p>'}</div>
   </div>
   <div class="card" style="margin-top:16px"><h3>Subject-wise</h3><div class="tscroll"><table><tr><th>Subject</th><th>Tests</th><th>Best</th><th>Average</th><th>Latest</th><th>Trend</th><th>Grade (best)</th></tr>
-    ${ss.map(x => `<tr><td>${x.s.icon} <a href="#/subject/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td>${spark(x.pcts)}</td><td><span class="chip ${x.best >= BOARD.passPercent ? 'ok' : 'bad'}">${gradeOf(x.best).label}</span></td></tr>`).join('')}</table></div>
+    ${ss.map(x => `<tr><td>${x.s.icon} <a href="#/subject-report/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td>${spark(x.pcts)}</td><td><span class="chip ${x.best >= BOARD.passPercent ? 'ok' : 'bad'}">${gradeOf(x.best).label}</span></td></tr>`).join('')}</table></div>
     <p class="small muted" style="margin-bottom:0">Includes part-paper and single-section attempts, so compare full papers with full papers where you can.</p></div>
   <div style="margin:16px 0;display:flex;gap:8px;flex-wrap:wrap"><a class="btn pri" href="#/report">🖨 Overall report card (print / PDF)</a><button class="btn" id="csv">⬇ Export CSV</button><a class="btn" href="#/history">All results</a></div>`
   : '<div class="card empty" style="margin-top:16px">No tests yet — your scores, trend and weak chapters will show up here after your first test.<br><br><a class="btn pri" href="#/">Pick a subject</a></div>'}`;
   const csv = document.getElementById('csv'); if (csv) csv.onclick = exportCSV;
   document.querySelectorAll('[data-prac]').forEach(b => b.onclick = () => startPractice(b.dataset.prac, [b.dataset.chap]));
   const heat = document.getElementById('heat'); if (heat) heat.scrollLeft = heat.scrollWidth;
+}
+
+/* ---------- one subject: every test taken in it, and the topics that are strong, weak or not yet covered ---------- */
+const WEAK_BELOW = 40;   // percent of marks; "strong" starts at the pass mark
+/* in the order they are listed: what to work on first comes first */
+const TOPIC = { weak: ['Weak', 'bad'], unanswered: ['Not answered', 'warn'], practice: ['Needs practice', 'warn'], few: ['Too few questions', 'gray'], strong: ['Strong', 'ok'], untested: ['Not tested yet', 'gray'] };
+/* Strong / weak is judged on the marks of the questions that counted; written answers still waiting for marks are left out. */
+function subjectTopics(key, list) {
+  const m = new Map();
+  const get = name => {
+    const k = String(name || 'General').trim().toLowerCase(); let t = m.get(k);
+    if (!t) m.set(k, t = { name: String(name || 'General').trim(), bank: 0, asked: 0, answered: 0, got: 0, tot: 0 });
+    return t;
+  };
+  PAPERS.filter(p => p.subject === key).forEach(p => flat(p).forEach(q => { get(q.chapter).bank++; }));   // everything that can be tested
+  list.forEach(x => x.r.rows.forEach(row => {
+    const t = get(row.q.chapter); t.asked++;
+    if (row.st !== 'skip') t.answered++;
+    if (row.counted && !row.pending) { t.got += row.got; t.tot += row.q.marks; }
+  }));
+  const order = Object.keys(TOPIC);
+  return [...m.values()].map(t => {
+    t.pct = t.tot ? Math.max(0, t.got / t.tot * 100) : null;
+    t.state = !t.asked ? 'untested' : !t.answered ? 'unanswered' : t.tot < 3 ? 'few' : t.pct >= BOARD.passPercent ? 'strong' : t.pct >= WEAK_BELOW ? 'practice' : 'weak';
+    return t;
+  }).sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || (a.state === 'strong' ? b.pct - a.pct : a.pct - b.pct));
+}
+const topicBar = t => `<div class="bar ${t.pct >= BOARD.passPercent ? 'hi' : t.pct >= WEAK_BELOW ? 'mid' : 'low'}"><i style="width:${t.pct}%"></i></div>`;
+
+/* the subject cards on the Progress page: how many tests in each, and the way into its report */
+function subjectCards(ss) {
+  const by = new Map(ss.map(x => [x.s.key, x]));
+  return `<h2 class="sec-h">My subjects</h2>
+  <p class="small muted">Tap a subject to see every test you have taken in it, with your strong and weak topics.</p>
+  <div class="grid g2 mysubj">${SUBJECTS.map(s => {
+    const x = by.get(s.key);
+    return `<a class="card subj" style="--c:${s.color}" href="#/${x ? 'subject-report' : 'subject'}/${s.key}">
+      <div class="subj-top"><span class="ic">${s.icon}</span>${x ? `<span class="chip ${x.best >= BOARD.passPercent ? 'ok' : 'bad'}">Best: ${fmt(x.best)}%</span>` : ''}</div>
+      <h3>${esc(s.name)}</h3>
+      <div class="muted small">${x ? `Tests taken: <b>${x.n}</b> · Average: <b>${fmt(x.avg)}%</b>` : 'No tests yet'}</div>
+      <div class="subj-foot"><span class="chip gray">${x ? 'Open report' : 'Take a test'}</span><span class="go">${ARROW}</span></div></a>`;
+  }).join('')}</div>`;
+}
+
+function viewSubjectReport(key) {
+  const S = SUBJECTS.find(s => s.key === key); if (!S) return go('#/progress');
+  const list = collect().filter(x => x.key === key);   // oldest first
+  const crumbs = `<div class="crumbs noprint"><a href="#/progress">Progress</a> › ${esc(S.name)}</div>`;
+  if (!list.length) {
+    app.innerHTML = `${crumbs}<h1>${S.icon} ${esc(S.name)}</h1><div class="card empty">You have not taken a test in this subject yet.<br><br><a class="btn pri" href="#/subject/${S.key}">Take a test</a></div>`;
+    return;
+  }
+  const pcts = list.map(x => x.r.pct), avg = pcts.reduce((a, b) => a + b, 0) / pcts.length;
+  const passed = pcts.filter(p => p >= BOARD.passPercent).length;
+  const topics = subjectTopics(S.key, list);
+  const weakest = topics.filter(t => t.state === 'weak' || t.state === 'practice').sort((a, b) => a.pct - b.pct).slice(0, 3);
+  const strongest = topics.filter(t => t.state === 'strong').slice(0, 3);
+  const gaps = topics.filter(t => t.state === 'unanswered' || t.state === 'untested');
+  const named = (ts, cls) => `<ul class="clean">${ts.map(t => `<li>${esc(t.name)} <span class="chip ${cls}">${fmt(Math.round(t.pct))}%</span></li>`).join('')}</ul>`;
+  const tile = (b, l) => `<div class="kpi"><b>${b}</b>${l}</div>`;
+  app.innerHTML = `${crumbs}
+  <div class="noprint btnrow" style="margin-bottom:12px"><a class="btn pri" href="#/subject/${S.key}">Take another test</a><button class="btn" id="print">🖨 Print / Save as PDF</button><a class="btn" href="#/progress">‹ Back to progress</a></div>
+  <div class="card report">${reportHead(`Subject Report — ${S.name}`, list.map(x => x.P))}
+    <div class="kpis" style="min-width:0">${tile(list.length, 'tests taken')}${tile(fmt(avg) + '%', 'average score')}${tile(fmt(Math.max(...pcts)) + '%', 'best score')}${tile(fmt(pcts[pcts.length - 1]) + '%', 'your latest score')}${tile(passed + ' / ' + list.length, 'tests you passed')}</div>
+    <h3>Where you stand</h3>
+    <div class="tsum">
+      <div><h4>Weakest topics</h4>${weakest.length ? named(weakest, 'bad') : '<p class="small muted">No weak topic found yet.</p>'}</div>
+      <div><h4>Strongest topics</h4>${strongest.length ? named(strongest, 'ok') : '<p class="small muted">No topic has reached the strong mark yet.</p>'}</div>
+      <div><h4>Not covered yet</h4>${gaps.length ? `<p class="small">Topics with no answer from you: <b>${gaps.length}</b></p><ul class="clean small">${gaps.slice(0, 8).map(t => `<li>${esc(t.name)}</li>`).join('')}</ul>${gaps.length > 8 ? '<p class="small muted">The rest are in the table below.</p>' : ''}` : '<p class="small muted">You have answered questions from every topic.</p>'}</div>
+    </div>
+    <h3>Every test you have taken</h3>
+    <table class="rtab stack"><tr><th>Test</th><th>Date and time</th><th>Paper</th><th>Marks</th><th>Time taken</th><th>Result</th><th class="noprint"></th></tr>
+    ${list.map((x, i) => ({ x, n: i + 1 })).reverse().map(({ x, n }) => `<tr><td data-l="Test">${n}</td><td data-l="Date and time">${new Date(x.a.submittedAt).toLocaleString(LOC())}</td>
+      <td data-l="Paper">${esc(x.P.title)}<div class="small muted">${esc(modeLabel(x.P, x.a.mode))}${variantLabel(x.a) ? ' · ' + esc(variantLabel(x.a)) : ''}</div></td>
+      <td data-l="Marks" class="nowrap"><b>${fmt(x.r.got)} / ${x.r.total}</b> (${fmt(x.r.pct)}%)</td><td data-l="Time taken">${dur(x.r.secsTaken)}</td>
+      <td data-l="Result"><span class="chip ${x.r.pct >= BOARD.passPercent ? 'ok' : 'bad'}">${x.r.pct >= BOARD.passPercent ? 'Passed' : 'Failed'}</span>${x.r.selfPending ? ' <span class="chip warn">needs your marks</span>' : ''}${x.a.left ? ' <span class="chip gray">auto-submitted: left the test</span>' : ''}${x.a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td>
+      <td class="noprint nowrap"><a class="btn sm" href="#/report/${x.a.id}">Report</a> <a class="btn sm" href="#/result/${x.a.id}">Solutions</a></td></tr>`).join('')}</table>
+    ${list.length > 1 ? `<h3>Score trend</h3>${trendSvg(list.slice(-20).map(x => ({ v: x.r.pct, t: x.P.title, d: x.a.submittedAt })), 640, 190)}` : ''}
+    <h3>Topic by topic</h3>
+    <table class="rtab stack"><tr><th>Topic</th><th>Answered</th><th>Marks</th><th>Performance</th><th>Status</th><th class="noprint"></th></tr>
+    ${topics.map(t => `<tr><td data-l="Topic"><b>${esc(t.name)}</b></td><td data-l="Answered">${t.asked ? t.answered + ' / ' + t.asked : '–'}</td><td data-l="Marks" class="nowrap">${t.tot ? `${fmt(t.got)} / ${t.tot} (${fmt(Math.round(t.pct))}%)` : '–'}</td>
+      <td class="perf">${t.pct == null ? '' : topicBar(t)}</td><td data-l="Status"><span class="chip ${TOPIC[t.state][1]}">${TOPIC[t.state][0]}</span></td>
+      <td class="noprint right">${t.state !== 'strong' && t.bank >= 3 ? `<button class="btn sm" data-prac="${esc(S.key)}" data-chap="${esc(t.name)}">Practice ›</button>` : ''}</td></tr>`).join('')}</table>
+    <p class="small muted">Strong: ${BOARD.passPercent}% of the marks or more. Weak: below ${WEAK_BELOW}%. Written answers still waiting for marks are not counted here.</p>
+    ${reportFoot}</div>`;
+  document.getElementById('print').onclick = () => window.print();
+  document.querySelectorAll('[data-prac]').forEach(b => b.onclick = () => startPractice(b.dataset.prac, [b.dataset.chap]));
 }
 
 /* ---------- report cards (print / save as PDF) ---------- */
@@ -1630,7 +1758,7 @@ function viewOverallReport() {
     const weak = []; ss.forEach(x => Object.entries(x.chaps).forEach(([k, v]) => { if (v.tot >= 3) weak.push({ s: x.s, k, p: v.got / v.tot * 100, got: v.got, tot: v.tot }); })); weak.sort((a, b) => a.p - b.p);
     return `<div class="rscore"><div class="rbig"><b>${list.length}</b> tests</div><div class="rbig2">${fmt(avgAll)}% avg</div><div class="small">Average of each subject's best score: <b>${fmt(bestSum)}%</b> (${ss.length} of ${SUBJECTS.length} subjects attempted)</div></div>
     <h3>Subject-wise</h3><table class="rtab"><tr><th>Subject</th><th>Tests</th><th>Best</th><th>Average</th><th>Latest</th><th>Grade (best)</th><th>Result</th></tr>
-    ${ss.map(x => `<tr><td>${esc(x.s.name)}</td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td>${gradeOf(x.best).label}</td><td>${x.best >= BOARD.passPercent ? 'Passed' : 'Failed'}</td></tr>`).join('')}</table>
+    ${ss.map(x => `<tr><td><a href="#/subject-report/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td>${gradeOf(x.best).label}</td><td>${x.best >= BOARD.passPercent ? 'Passed' : 'Failed'}</td></tr>`).join('')}</table>
     ${list.some(x => x.a.cheat) ? `<div class="cheatbox"><b>⚠ Cheating detected in ${list.filter(x => x.a.cheat).length} test(s)</b><p>A mobile phone or other electronic screen was seen in an answer photo. These tests are marked in the test log below.</p></div>` : ''}
     <h3>Score trend</h3>${trendSvg(list.slice(-20).map(x => ({ v: x.r.pct, t: x.P.title, d: x.a.submittedAt })), 640, 190)}
     <h3>Chapters needing revision</h3>${weak.length ? `<table class="rtab"><tr><th>Chapter</th><th>Subject</th><th>Marks</th><th>%</th><th style="width:30%">Performance</th></tr>${weak.slice(0, 8).map(w => `<tr><td>${esc(w.k)}</td><td>${esc(w.s.name)}</td><td class="nowrap">${fmt(w.got)} / ${w.tot}</td><td>${fmt(w.p)}</td><td>${bar(w.got, w.tot)}</td></tr>`).join('')}</table>` : '<p class="muted">Not enough data yet.</p>'}
@@ -1760,8 +1888,8 @@ function viewProfile() {
       : '<p class="muted">No tests yet — take your first test and your numbers appear here.</p><a class="btn pri" href="#/">Pick a subject</a>'}</div>
   </div>
   ${ss.length ? `<div class="card" style="margin-top:16px"><h3>Subject-wise progress</h3><div class="tscroll"><table><tr><th>Subject</th><th>Tests</th><th>Best</th><th>Average</th><th>Latest</th><th>Grade (best)</th></tr>
-    ${ss.map(x => `<tr><td>${x.s.icon} <a href="#/subject/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td><span class="chip ${x.best >= BOARD.passPercent ? 'ok' : 'bad'}">${gradeOf(x.best).label}</span></td></tr>`).join('')}</table></div>
-    <p class="small muted" style="margin-bottom:0">Chapter-wise detail is on the <a href="#/progress">Progress</a> page and on each report card.</p></div>` : ''}
+    ${ss.map(x => `<tr><td>${x.s.icon} <a href="#/subject-report/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td><span class="chip ${x.best >= BOARD.passPercent ? 'ok' : 'bad'}">${gradeOf(x.best).label}</span></td></tr>`).join('')}</table></div>
+    <p class="small muted" style="margin-bottom:0">Tap a subject to see every test you have taken in it, with your strong and weak topics.</p></div>` : ''}
   ${recent.length ? `<div class="card" style="margin-top:16px"><h3>Recent results</h3><div class="tscroll"><table><tr><th>Date</th><th>Paper</th><th>Score</th><th></th></tr>
     ${recent.map(x => `<tr><td class="nowrap">${dateStr(x.a.submittedAt)}</td><td>${esc(x.P.title)}<div class="small muted">${esc(modeLabel(x.P, x.a.mode))}</div></td><td class="nowrap">${fmt(x.r.got)} / ${x.r.total} (${fmt(x.r.pct)}%)</td><td class="right nowrap"><a class="btn sm" href="#/result/${x.a.id}">Solutions</a> <a class="btn sm" href="#/report/${x.a.id}">Report</a></td></tr>`).join('')}</table></div></div>` : ''}
   <div class="card" style="margin-top:16px"><h3>Export my reports</h3>
