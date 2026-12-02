@@ -215,6 +215,7 @@ sup,sub{line-height:0}
 body:not(.authed) .topbar nav,body:not(.authed) .userbox{display:none}
 body.testing .userbox,body.testing .langsw,body.testing .foot{display:none}
 .leavewarn{margin:0 0 12px;padding:9px 14px;border-radius:10px;border:1px solid #f0c36d;background:#fff7e6;color:#7a4b00;font-size:.88rem}
+.photoread{margin:4px 0 8px}
 .anote:not(:empty){margin-top:6px;color:var(--bad)}
 body.testing main{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 body.testing main textarea,body.testing main input{-webkit-user-select:text;user-select:text}

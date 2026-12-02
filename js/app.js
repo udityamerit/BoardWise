@@ -495,6 +495,14 @@ const cheatNote = A => !A.cheat ? '' : `<div class="cheatbox" role="alert"><b>�
   ${A.cheat.seen ? `<p class="small"><b>Seen in the photo:</b></p><p class="small" translate="no">${esc(A.cheat.seen)}</p>` : ''}
   <p class="small">This was detected automatically from the photo. The photo itself is not stored.</p></div>`;
 
+/* A photo was used for this answer: the text was read by AI, which can change a spelling, so anyone reading the result is told. */
+const usedPhoto = (A, id) => !!(A.photo && A.photo[id] && isAns(A.answers[id]));
+const PHOTO_NOTE = '<div class="small muted photoread">📷 A photo was used for this answer. Text read from a photo by AI may differ from what was written on paper.</div>';
+function photoLine(A, r) {
+  const ns = r.rows.map((x, i) => usedPhoto(A, x.q.id) ? 'Q' + (i + 1) : '').filter(Boolean);
+  return ns.length ? `<p class="small"><b>📷 Photo used:</b> <span translate="no">${ns.join(', ')}</span></p><p class="small muted">Text read from a photo by AI may differ from what was written on paper.</p>` : '';
+}
+
 /* ---------- router ---------- */
 function route(keepScroll) {
   clearInterval(tick);
@@ -902,6 +910,7 @@ function viewTest() {
       if ((S.ats[id] || 0) > (A.ats[id] || 0)) { A.ats[id] = S.ats[id]; if (S.answers && isAns(S.answers[id])) A.answers[id] = S.answers[id]; else delete A.answers[id]; }
     });
     Object.keys(S.seen || {}).forEach(id => { A.seen[id] = 1; });
+    Object.keys(S.photo || {}).forEach(id => { A.photo = A.photo || {}; A.photo[id] = A.photo[id] || S.photo[id]; });
     Object.keys(S.tq || {}).forEach(id => { A.tq[id] = Math.max(A.tq[id] || 0, S.tq[id]); });
     Object.keys(S.chg || {}).forEach(id => { A.chg[id] = Math.max(A.chg[id] || 0, S.chg[id]); });
   };
@@ -1095,7 +1104,7 @@ function viewTest() {
     }
     function review(r) {
       box.innerHTML = `<div class="photoreview"><b>Check what we read</b>
-        <div class="small muted">Fix anything that is wrong: this is exactly what will be marked. Words shown as [?] could not be read.${r.notes ? ' ' + esc(r.notes) : ''}${r.truncated ? ' Only the first part of a very long answer was kept.' : ''}</div>
+        <div class="small muted">The reader can change spellings: compare it with your page and type any correction. This is exactly what will be marked. Words shown as [?] could not be read.${r.notes ? ' ' + esc(r.notes) : ''}${r.truncated ? ' Only the first part of a very long answer was kept.' : ''}</div>
         <textarea class="ans" id="phtxt" ${OWN_WORDS} translate="no">${esc(r.text)}</textarea>
         <div class="small anote" id="phnote" role="status"></div>
         <div class="row"><button class="btn sm pri" id="phuse">Use this text</button> <button class="btn sm" id="phno">Cancel</button></div></div>`;
@@ -1149,7 +1158,7 @@ function viewTest() {
     flush = () => take();
     /* phone keyboards (autocorrect, voice, swipe) do not always fire 'input' for the last word: also save on change / blur / composition end */
     if (ans) ['input', 'change', 'blur', 'compositionend', 'keyup'].forEach(ev => ans.addEventListener(ev, take));
-    if (q.type !== 'mcq' && q.type !== 'num') photoUI(q, ans, v => { const cur = ans.value.trim(); own.set(cur ? cur + '\n' + v : v); setV(ans.value); });
+    if (q.type !== 'mcq' && q.type !== 'num') photoUI(q, ans, v => { const cur = ans.value.trim(); own.set(cur ? cur + '\n' + v : v); A.photo = A.photo || {}; A.photo[q.id] = A.photo[q.id] || Date.now(); setV(ans.value); });
     document.getElementById('flag').onclick = () => { A.flags[q.id] = !A.flags[q.id]; if (!A.flags[q.id]) delete A.flags[q.id]; save(); draw(); };
     document.getElementById('prev').onclick = () => nav(A.cur - 1);
     document.getElementById('next').onclick = () => nav(A.cur + 1);
@@ -1361,7 +1370,7 @@ function viewResult(id) {
       let body = '';
       if (q.type === 'mcq') body = q.options.map((o, i) => `<div class="optr ${i === q.answer ? 'right' : ''} ${isAns(v) && mcqIdx(v) === i ? 'mine ' + (i === q.answer ? '' : 'wrong') : ''}"><b>${letter(i)}.</b> ${o} ${i === q.answer ? T('✔ correct') : ''}${isAns(v) && mcqIdx(v) === i && i !== q.answer ? ' ' + T('✘ your answer') : ''}</div>`).join('');
       else if (q.type === 'num') body = `<div class="your"><b>${T('Your answer:')}</b> ${ansDisplay(q, v)}</div><div><b>Correct answer:</b> ${esc(q.accept[0])}</div>`;
-      else body = `<div class="your" translate="no"><b>${T('Your answer:')}</b>\n${ansDisplay(q, v)}</div>`;
+      else body = `<div class="your" translate="no"><b>${T('Your answer:')}</b>\n${ansDisplay(q, v)}</div>${usedPhoto(A, q.id) ? PHOTO_NOTE : ''}`;
       const manual = A.self && A.self[q.id] != null;
       const ai = A.ai && A.ai[q.id];
       const why = !auto ? '' : auto.kind === 'answer' ? `Matched ${fmt(auto.hit)} of ${auto.pts} final answer${auto.pts > 1 ? 's' : ''} in the model answer.` : `Covers ${fmt(auto.hit)} of ${auto.pts} key points of the model answer.`;
@@ -1598,6 +1607,7 @@ function viewReport(id) {
     <tr><td><b>Date</b></td><td>${dateStr(A.submittedAt)}</td><td><b>Time taken</b></td><td>${dur(r.secsTaken)} of ${dur((A.endsAt - A.startedAt) / 1000)}</td><td><b>Pass mark</b></td><td>${BOARD.passPercent}%</td></tr></table>
     <div class="rscore"><div class="rbig"><b>${fmt(r.got)}</b> / ${r.total}</div><div class="rbig2">${fmt(r.pct)}%</div>
       <div><span class="chip ${passed ? 'ok' : 'bad'}" style="font-size:1rem">${g.label}</span> <span class="chip ${passed ? 'ok' : 'bad'}" style="font-size:1rem">${passed ? 'PASSED' : 'FAILED'}</span></div></div>
+    ${photoLine(A, r)}
     ${r.selfPending ? `<p class="small"><b>Note:</b> ${r.selfPending} written answer(s) could not be auto-checked and were not marked yet, so they count as 0.</p>` : ''}
     <h3>Section-wise marks</h3><table class="rtab"><tr><th>Section</th><th>Marks</th><th>%</th><th style="width:30%">Performance</th></tr>${Object.entries(r.secs).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="nowrap">${fmt(v.got)} / ${v.tot}</td><td>${fmt(v.tot ? v.got / v.tot * 100 : 0)}</td><td>${bar(v.got, v.tot)}</td></tr>`).join('')}
       <tr><td><b>Total</b></td><td><b>${fmt(r.got)} / ${r.total}</b></td><td><b>${fmt(r.pct)}</b></td><td></td></tr></table>
