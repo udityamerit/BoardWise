@@ -393,7 +393,7 @@ function valid(A) {
   return qsOf(A).every(Boolean);
 }
 /* results shown on the history / progress / report pages are those of the board you are using now (pass marks and grades differ per board) */
-const attempts = () => rawAttempts().filter(a => valid(a) && bdOf(paperById(a.paperId)) === ACTIVE);
+const attempts = () => rawAttempts().filter(a => !a.deleted && valid(a) && bdOf(paperById(a.paperId)) === ACTIVE);
 
 /* ---------- small charts ---------- */
 /* Charts are drawn at the width they actually have (so text stays readable on a phone) and every mark carries a
@@ -1431,8 +1431,7 @@ function askDelete(id) {
     const ok = await delAllowed(box.value.trim()).catch(() => false);
     if (!m.isConnected) return;   // cancelled while checking
     if (!ok) { yes.disabled = false; msg.textContent = 'Incorrect password.'; box.value = ''; box.focus(); return; }
-    closeAsk();
-    saveAttempts(rawAttempts().filter(a => a.id !== id)); viewHistory();
+    closeAsk(); removeResult(id); viewHistory();
   };
   yes.onclick = submit;
   box.onkeydown = e => { if (e.key === 'Enter') submit(); else if (e.key === 'Escape') closeAsk(); };
@@ -1440,6 +1439,31 @@ function askDelete(id) {
   m.onclick = e => { if (e.target === m) closeAsk(); };
   box.focus();
 }
+
+/* ---------- deleted results stay on record ----------
+   Delete only marks the attempt (a.deleted): it leaves the results, averages and topics, but which test it was, its marks and when it
+   was deleted stay listed. Names and marks are copied at that moment, so the list also shows other boards' tests without their question banks. */
+const deletedList = () => rawAttempts().filter(a => a.deleted).sort((a, b) => b.deleted.at - a.deleted.at);
+function removeResult(id) {
+  const all = rawAttempts().slice(), i = all.findIndex(a => a.id === id); if (i < 0) return;
+  const a = all[i], P = paperById(a.paperId), r = evaluate(a);
+  all[i] = Object.assign({}, a, { deleted: { at: Date.now(), subject: P.subject, title: P.title, board: paperBoardLabel(P),
+    mode: modeLabel(P, a.mode) + (variantLabel(a) ? ' · ' + variantLabel(a) : ''), got: r.got, total: r.total, pct: r.pct, pending: r.selfPending } });
+  saveAttempts(all);
+}
+function deletedBlock(subjectKey) {
+  const list = deletedList().filter(a => !subjectKey || a.deleted.subject === subjectKey);
+  if (!list.length) return '';
+  const when = t => new Date(t).toLocaleString(LOC());
+  return `<h3>Deleted tests: ${list.length}</h3>
+  <p class="small muted">Deleted tests are not counted in your results and averages, but this record of them stays.</p>
+  <table class="rtab stack"><tr><th>Paper</th><th>Taken on</th><th>Marks</th><th>Deleted on</th></tr>
+  ${list.map(a => { const d = a.deleted, ok = d.pct >= BOARD.passPercent; return `<tr><td data-l="Paper">${esc(d.title)}<div class="small muted">${esc(d.mode)}</div><div class="small muted">${esc(d.board)}</div></td>
+    <td data-l="Taken on">${when(a.submittedAt)}</td>
+    <td data-l="Marks"><span class="nowrap"><b>${fmt(d.got)} / ${d.total}</b> (${fmt(d.pct)}%)</span> <span class="chip ${ok ? 'ok' : 'bad'}">${ok ? 'Passed' : 'Failed'}</span>${d.pending ? ' <span class="chip warn">needs your marks</span>' : ''}${a.left ? ' <span class="chip gray">auto-submitted: left the test</span>' : ''}${a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td>
+    <td data-l="Deleted on">${when(d.at)}</td></tr>`; }).join('')}</table>`;
+}
+const deletedCard = key => { const h = deletedBlock(key); return h ? `<div class="card" style="margin-top:16px;margin-bottom:16px">${h}</div>` : ''; };
 
 /* ---------- history ---------- */
 function viewHistory() {
@@ -1607,6 +1631,7 @@ function viewProgress() {
   ${list.length ? `
   <div class="kpis" style="margin:16px 0"><div class="kpi"><b>${list.length}</b>tests taken</div><div class="kpi"><b>${fmt(avg)}%</b>average score</div>
     <div class="kpi"><b>${fmt(Math.max(...all))}%</b>best score</div><div class="kpi"><b>${ss.length} / ${SUBJECTS.length}</b>subjects tried</div></div>
+  ${deletedCard()}
   ${subjectCards(ss)}
   ${activityCards(list)}
   <div class="grid g2 fit">
@@ -1617,7 +1642,7 @@ function viewProgress() {
     ${ss.map(x => `<tr><td>${x.s.icon} <a href="#/subject-report/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td>${spark(x.pcts)}</td><td><span class="chip ${x.best >= BOARD.passPercent ? 'ok' : 'bad'}">${gradeOf(x.best).label}</span></td></tr>`).join('')}</table></div>
     <p class="small muted" style="margin-bottom:0">Includes part-paper and single-section attempts, so compare full papers with full papers where you can.</p></div>
   <div style="margin:16px 0;display:flex;gap:8px;flex-wrap:wrap"><a class="btn pri" href="#/report">🖨 Overall report card (print / PDF)</a><button class="btn" id="csv">⬇ Export CSV</button><a class="btn" href="#/history">All results</a></div>`
-  : '<div class="card empty" style="margin-top:16px">No tests yet — your scores, trend and weak chapters will show up here after your first test.<br><br><a class="btn pri" href="#/">Pick a subject</a></div>'}`;
+  : '<div class="card empty" style="margin-top:16px">No tests yet — your scores, trend and weak chapters will show up here after your first test.<br><br><a class="btn pri" href="#/">Pick a subject</a></div>' + deletedCard()}`;
   const csv = document.getElementById('csv'); if (csv) csv.onclick = exportCSV;
   document.querySelectorAll('[data-prac]').forEach(b => b.onclick = () => startPractice(b.dataset.prac, [b.dataset.chap]));
   const heat = document.getElementById('heat'); if (heat) heat.scrollLeft = heat.scrollWidth;
@@ -1670,7 +1695,8 @@ function viewSubjectReport(key) {
   const list = collect().filter(x => x.key === key);   // oldest first
   const crumbs = `<div class="crumbs noprint"><a href="#/progress">Progress</a> › ${esc(S.name)}</div>`;
   if (!list.length) {
-    app.innerHTML = `${crumbs}<h1>${S.icon} ${esc(S.name)}</h1><div class="card empty">You have not taken a test in this subject yet.<br><br><a class="btn pri" href="#/subject/${S.key}">Take a test</a></div>`;
+    const gone = deletedCard(S.key);
+    app.innerHTML = `${crumbs}<h1>${S.icon} ${esc(S.name)}</h1><div class="card empty">${gone ? 'No saved tests in this subject.' : 'You have not taken a test in this subject yet.'}<br><br><a class="btn pri" href="#/subject/${S.key}">Take a test</a></div>${gone}`;
     return;
   }
   const pcts = list.map(x => x.r.pct), avg = pcts.reduce((a, b) => a + b, 0) / pcts.length;
@@ -1698,6 +1724,7 @@ function viewSubjectReport(key) {
       <td data-l="Marks" class="nowrap"><b>${fmt(x.r.got)} / ${x.r.total}</b> (${fmt(x.r.pct)}%)</td><td data-l="Time taken">${dur(x.r.secsTaken)}</td>
       <td data-l="Result"><span class="chip ${x.r.pct >= BOARD.passPercent ? 'ok' : 'bad'}">${x.r.pct >= BOARD.passPercent ? 'Passed' : 'Failed'}</span>${x.r.selfPending ? ' <span class="chip warn">needs your marks</span>' : ''}${x.a.left ? ' <span class="chip gray">auto-submitted: left the test</span>' : ''}${x.a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td>
       <td class="noprint nowrap"><a class="btn sm" href="#/report/${x.a.id}">Report</a> <a class="btn sm" href="#/result/${x.a.id}">Solutions</a></td></tr>`).join('')}</table>
+    ${deletedBlock(S.key)}
     ${list.length > 1 ? `<h3>Score trend</h3>${trendSvg(list.slice(-20).map(x => ({ v: x.r.pct, t: x.P.title, d: x.a.submittedAt })), 640, 190)}` : ''}
     <h3>Topic by topic</h3>
     <table class="rtab stack"><tr><th>Topic</th><th>Answered</th><th>Marks</th><th>Performance</th><th>Status</th><th class="noprint"></th></tr>
@@ -1763,7 +1790,8 @@ function viewOverallReport() {
     <h3>Score trend</h3>${trendSvg(list.slice(-20).map(x => ({ v: x.r.pct, t: x.P.title, d: x.a.submittedAt })), 640, 190)}
     <h3>Chapters needing revision</h3>${weak.length ? `<table class="rtab"><tr><th>Chapter</th><th>Subject</th><th>Marks</th><th>%</th><th style="width:30%">Performance</th></tr>${weak.slice(0, 8).map(w => `<tr><td>${esc(w.k)}</td><td>${esc(w.s.name)}</td><td class="nowrap">${fmt(w.got)} / ${w.tot}</td><td>${fmt(w.p)}</td><td>${bar(w.got, w.tot)}</td></tr>`).join('')}</table>` : '<p class="muted">Not enough data yet.</p>'}
     <h3>Test log</h3><table class="rtab"><tr><th>Date</th><th>Paper</th><th>Score</th><th>Grade</th></tr>${list.slice().reverse().slice(0, 25).map(x => `<tr><td class="nowrap">${dateStr(x.a.submittedAt)}</td><td>${esc(x.P.title)} <span class="small muted">· ${esc(modeLabel(x.P, x.a.mode))}</span>${x.a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td><td class="nowrap">${fmt(x.r.got)} / ${x.r.total} (${fmt(x.r.pct)}%)</td><td>${gradeOf(x.r.pct).label}</td></tr>`).join('')}</table>`;
-  })() : '<p class="muted">No tests taken yet.</p>'}
+  })() : deletedList().length ? '' : '<p class="muted">No tests taken yet.</p>'}
+  ${deletedBlock()}
   ${reportFoot}</div>`;
   document.getElementById('print').onclick = () => window.print();
 }
@@ -1887,6 +1915,7 @@ function viewProfile() {
         <h3 style="margin-top:14px">Score trend</h3>${trendSvg(list.slice(-20).map(x => ({ v: x.r.pct, t: x.P.title, d: x.a.submittedAt })), 420, 190)}`
       : '<p class="muted">No tests yet — take your first test and your numbers appear here.</p><a class="btn pri" href="#/">Pick a subject</a>'}</div>
   </div>
+  ${deletedCard()}
   ${ss.length ? `<div class="card" style="margin-top:16px"><h3>Subject-wise progress</h3><div class="tscroll"><table><tr><th>Subject</th><th>Tests</th><th>Best</th><th>Average</th><th>Latest</th><th>Grade (best)</th></tr>
     ${ss.map(x => `<tr><td>${x.s.icon} <a href="#/subject-report/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td><span class="chip ${x.best >= BOARD.passPercent ? 'ok' : 'bad'}">${gradeOf(x.best).label}</span></td></tr>`).join('')}</table></div>
     <p class="small muted" style="margin-bottom:0">Tap a subject to see every test you have taken in it, with your strong and weak topics.</p></div>` : ''}
