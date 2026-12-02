@@ -16,7 +16,7 @@
 const B = 'up9';
 
 window.BOARD_CFG.up9 = {
-  passPercent: 33,
+  passPercent: window.PASS_PERCENT,
   minutesPerMark: 60 / 50,
   alwaysMix: true,                  // every attempt is built afresh from the subject's whole question bank
   practiceMarks: 20, practiceCount: 20,
@@ -39,7 +39,7 @@ window.BOARD_CFG.up9 = {
     'Science, Mathematics and Social Science questions are in <b>Hindi and English</b>: choose English, हिन्दी, or both, at any time during a test.',
     'Your school\'s annual exam paper is usually <b>70 marks</b> written (objective + short and long answers) plus 30 marks internal assessment. These tests cover the objective part; written answers and practical work are not tested here.',
     'Syllabus: the NCERT Class IX textbooks that UP Board prescribes (Science, Mathematics, Social Science, English), and the grammar, poetics and literary-history parts of the Hindi and Sanskrit syllabus. Every attempt gives you a new set of questions.',
-    'Pass mark used here: <b>33%</b>. Divisions: First 60%+, Second 45%+, Third 33%+, Distinction 75%+.'
+    'On BoardWise the pass mark is <b>75%</b>: a test below 75% is shown as Failed.'
   ]
 };
 

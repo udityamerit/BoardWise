@@ -23,6 +23,8 @@ jobs:
         run: node tools/validate.js
       - name: Answers and choices
         run: node tools/test-answers.js && node tools/test-choices.js
+      - name: Answer boxes accept typing, not inserted blocks
+        run: node tools/test-typed-only.js
       - name: NEET Hindi medium is complete
         run: node tools/test-neet-hindi.js
       - name: UP Board Class IX pack is complete (Hindi + English)

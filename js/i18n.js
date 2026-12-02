@@ -31,7 +31,7 @@ I18N.add = obj => Object.keys(obj).forEach(k => {
     sorted = false;
   } else I18N.dict.set(key, v);
   /* "<span>Using now</span>" also serves the span's own text, met on its own when the run around it is not known whole */
-  const w = /^<([a-z]+)>([^<]*)<\/>$/.exec(key), wv = w && new RegExp('^<' + w[1] + '>([\s\S]*)</' + w[1] + '>$').exec(v);
+  const w = /^<([a-z]+)>([^<]*)<\/\1>$/.exec(key), wv = w && new RegExp('^<' + w[1] + '>([\\s\\S]*)</' + w[1] + '>$').exec(v);
   if (wv && !/\{\d+\}/.test(w[2])) { if (!I18N.dict.has(w[2])) I18N.dict.set(w[2], wv[1]); }
   else if (wv) I18N.add({ [w[2]]: wv[1] });
 });

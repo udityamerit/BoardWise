@@ -9,8 +9,7 @@
 const U = 'upneet';
 
 window.BOARD_CFG.upneet = {
-  passPercent: 50,
-  passName: 'target', passYes: 'ON TARGET', passNo: 'BELOW TARGET',
+  passPercent: window.PASS_PERCENT,
   minutesPerMark: 0.25,             // 1 minute per 4-mark question, the NEET pace (180 questions in 180 minutes)
   negative: true,                   // −1 for every wrong answer
   alwaysMix: true,                  // every attempt is built afresh from the subject's whole question bank

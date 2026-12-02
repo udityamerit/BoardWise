@@ -7,7 +7,7 @@
 const U = 'upmsp';
 
 window.BOARD_CFG.upmsp = {
-  passPercent: 33,
+  passPercent: window.PASS_PERCENT,
   minutesPerMark: 195 / 70,
   examWindow: 'Feb – Mar 2027 (check the UPMSP timetable)',
   medium: 'Hindi medium',
@@ -25,7 +25,8 @@ window.BOARD_CFG.upmsp = {
     '<b>Section A</b> (खण्ड अ): 20 multiple-choice questions of 1 mark each = 20 marks, answered on an OMR sheet. There is no negative marking.',
     '<b>Section B</b> (खण्ड ब): descriptive questions = 50 marks, with "अथवा" (either / or) choices inside most questions.',
     'All questions are compulsory; the choice is only the "either / or" inside a question.',
-    'Pass mark: <b>23 out of 70</b> in the written paper and 10 out of 30 in internal / practical work — 33 out of 100 overall.'
+    'In the board exam the pass mark is <b>23 out of 70</b> in the written paper and 10 out of 30 in internal / practical work — 33 out of 100 overall.',
+    'On BoardWise the pass mark is <b>75%</b>: a test below 75% is shown as Failed.'
   ]
 };
 

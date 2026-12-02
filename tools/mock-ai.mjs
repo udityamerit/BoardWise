@@ -33,7 +33,8 @@ globalThis.fetch = async (url, init) => {
     if (/NOVISION/.test(raw) && call.provider === 'minimax') return new Response('{}', { status: 404 });
     if (/JUNKPHOTO/.test(raw)) return reply('I see a photo of a desk.');
     if (/BLANKPHOTO/.test(raw)) return reply(JSON.stringify({ text: '', legible: false, notes: 'No handwriting found' }));
-    return reply('```json\n' + JSON.stringify({ text: (/TEXT:([^\x00]*)/.exec(raw) || [])[1] || '', legible: true, notes: '' }) + '\n```');
+    const device = /DEVICEBOTH/.test(raw) || (/DEVICEONE/.test(raw) && calls.filter(c => /handwriting transcriber/.test(c.sys)).length === 1);
+    return reply('```json\n' + JSON.stringify({ text: (/TEXT:([^\x00]*)/.exec(raw) || [])[1] || '', legible: true, notes: '', device, seen: device ? 'a mobile phone' : '', printed: /PRINTED/.test(raw) }) + '\n```');
   }
   const all = body.messages.map(m => m.content).join('\n');
   if (/SLOWMODEL/.test(all) && call.provider === 'minimax') return new Response('{}', { status: 429, headers: { 'Retry-After': '30' } });
@@ -251,6 +252,18 @@ if (process.argv.includes('--serve')) {
   reset(); codes = []; for (let i = 0; i < 10; i++) codes.push((await call('/transcribe', { image: photo('hi') }, { ip: '4.4.4.4' })).status);
   ok(codes.slice(0, 8).every(c => c === 200) && codes[8] === 429, 'transcribing has its own tighter hourly limit (8 for signed-out students)', codes.join());
   r = await call('/grade', { items: [item('q1', 2, 'correct')] }, { ip: '4.4.4.4' }); ok(r.status === 200, 'and it does not use up the grading allowance');
+
+  console.log('Phone or screen in an answer photo');
+  reset(); r = await call('/transcribe', { image: photo('Clean page') }); j = await J(r);
+  ok(j.device === '' && j.printed === false && j.text === 'Clean page' && calls.length === 1, 'a clean photo is not flagged and costs one call', JSON.stringify(j));
+  reset(); r = await call('/transcribe', { image: photo('answer DEVICEBOTH') }); j = await J(r);
+  ok(j.device === 'confirmed' && j.seen === 'a mobile phone' && j.text === '' && calls.length === 2 && calls[0].model !== calls[1].model, 'a device seen by two different models is confirmed, and no text is returned', JSON.stringify(j));
+  reset(); r = await call('/transcribe', { image: photo('answer DEVICEONE') }); j = await J(r);
+  ok(j.device === 'suspected' && j.text === '', 'seen by one model only: suspected (asks for a new photo, no cheating record)', JSON.stringify(j));
+  reset(); r = await call('/transcribe', { image: photo('answer DEVICEBOTH') }, { env: { VISION_MODELS: 'anthropic/claude-haiku-5.5' } }); j = await J(r);
+  ok(j.device === 'suspected', 'with no second model to agree, it is never confirmed', JSON.stringify(j));
+  reset(); r = await call('/transcribe', { image: photo('PRINTED book page') }); j = await J(r);
+  ok(j.printed === true && j.text === '' && j.device === '', 'printed text is not turned into an answer', JSON.stringify(j));
 
   console.log('Usage monitoring');
   r = await call('/stats'); ok(r.status === 404, '/stats without the key looks like it does not exist');

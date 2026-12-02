@@ -22,8 +22,12 @@ window.mk = {
   self: (id, marks, chapter, q, solution)                  => ({ id, type: 'self', marks, chapter, q, solution })
 };
 
+/* BoardWise's own pass mark for every board and exam: a test below it is shown as Failed. It is deliberately higher than the
+   boards' own pass marks (33-35%). Change it here, in one place. */
+window.PASS_PERCENT = 75;
+
 window.BOARD = {
-  passPercent: 35,          // sources disagree (33% vs 35%); 35% is used here. Change in one place.
+  passPercent: window.PASS_PERCENT,
   minutesPerMark: 3,        // 40-mark papers = 120 min (2 h). Language papers (80 marks, 3 h) set durationMin explicitly.
   examWindow: "Feb – Mar 2027 (check the board timetable)"
 };

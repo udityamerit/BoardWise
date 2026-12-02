@@ -35,6 +35,7 @@ async function checkOne() {
     (j.features || []).includes('tutor') ? ok('tutor route is live') : no('tutor route is NOT live: this service is an old version. Redeploy it.');
     if (j.models) console.log('  models available: ' + [].concat(j.models).join(', '));
     (j.features || []).includes('feedback') ? ok('feedback route is live (mark overrides are logged)') : console.log('  · no feedback route yet: redeploy to start learning from students who change AI marks (not required)');
+    if ((j.features || []).includes('transcribe') && !(j.features || []).includes('photocheck')) console.log('  · no phone/screen check on answer photos yet: redeploy to switch it on');
     (j.features || []).includes('transcribe') ? ok('photo-answer route is live') : console.log('  · no photo-answer route yet: redeploy to let students photograph handwritten answers (not required)');
     const t = await call('/tutor', { method: 'POST', body: '{"message":"hi"}' });
     t.r.status === 404 ? no('POST /tutor -> 404 (old version)') : ok('POST /tutor answers (' + t.r.status + '; 401 = needs sign-in, as expected)');

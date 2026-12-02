@@ -76,7 +76,8 @@ async function fs(method, path, body) {
   for (let i = 0; i < 2; i++) {
     const tok = await token();
     let r;
-    try { r = await fetch(FS + path, { method, headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); }
+    const data = body ? JSON.stringify(body) : undefined;   // keepalive: the request survives the tab closing (browsers allow it up to 64 KB)
+    try { r = await fetch(FS + path, { method, headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: data, keepalive: !!data && data.length < 20000 }); }
     catch (e) { throw fail('NETWORK'); }
     if (r.status === 401 && i === 0) { idExp = 0; continue; }
     if (!r.ok && !(method === 'DELETE' && r.status === 404)) { const e = new Error('Cloud request failed (' + r.status + ')'); e.status = r.status; throw e; }

@@ -11,7 +11,7 @@ const U = 'up11', MOCKS = 10, N = 50, MIN = 60;
 const NEET = k => window.SUBJECTS.find(s => s.key === k) || {};
 
 window.BOARD_CFG.up11 = {
-  passPercent: 33,
+  passPercent: window.PASS_PERCENT,
   minutesPerMark: MIN / N,          // 60 minutes for 50 one-mark questions
   alwaysMix: true,                  // every attempt is built afresh from the subject's whole question bank
   practiceMarks: 20, practiceCount: 20,
@@ -35,7 +35,7 @@ window.BOARD_CFG.up11 = {
     'Questions are in <b>Hindi</b> (हिन्दी माध्यम). You can switch to English, or see both, at any time.',
     'These tests cover the objective part of your preparation. The written (descriptive) answers and practical work of the annual exam are not tested here.',
     'Syllabus: the NCERT Class XI textbooks (rationalised edition) that UP Board prescribes. Every attempt gives you a new set of questions from the whole syllabus.',
-    'Pass mark used here: <b>33%</b>. Divisions: First 60%+, Second 45%+, Third 33%+, Distinction 75%+.'
+    'On BoardWise the pass mark is <b>75%</b>: a test below 75% is shown as Failed.'
   ]
 };
 

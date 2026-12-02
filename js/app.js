@@ -10,6 +10,7 @@ const BOARD = BCFG[ACTIVE] || window.BOARD, GRADES = BOARD.grades || window.GRAD
 const SUBJECTS = ALL_SUBJECTS.filter(s => bdOf(s) === ACTIVE);
 const app = document.getElementById('app');
 let tick = null, testOff = null;
+let liveId = null;   // the test started in this page. Any other saved test was left (tab closed, refreshed, killed) and is submitted.
 
 /* ---------- helpers ---------- */
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -52,12 +53,36 @@ const go = h => { location.hash = h; };
 const fmt = n => (Math.round(n * 100) / 100).toString();
 const pad = n => String(n).padStart(2, '0');
 const clock = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return pad(Math.floor(s / 3600)) + ':' + pad(Math.floor(s % 3600 / 60)) + ':' + pad(s % 60); };
-const gradeOf = pct => GRADES.find(g => pct >= g.min) || GRADES[GRADES.length - 1];
+const FAILED = { min: 0, label: 'Failed', cls: 'g-fail' };   // below the pass mark there is no grade, whatever the board's bands say
+const gradeOf = pct => (pct >= BOARD.passPercent && GRADES.find(g => pct >= g.min)) || FAILED;
 const dur = s => { s = Math.max(0, Math.round(s)); if (s < 60) return s + 's'; const m = Math.floor(s / 60); return m < 60 ? m + 'm ' + pad(s % 60) + 's' : Math.floor(m / 60) + 'h ' + pad(m % 60) + 'm'; };
 const dayKey = t => { const d = new Date(t); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
 const elapsed = A => Math.max(0, ((A.submittedAt || Date.now()) - A.startedAt) / 1000);
 const isAns = v => v !== undefined && v !== null && String(v).trim() !== '';
 const letter = i => String.fromCharCode(65 + i);
+/* Answers must be the student's own typing. Paste and drop events are blocked on the box itself, but a phone keyboard's clipboard
+   strip, an "AI writing help" button or an extension can put a whole block of text in without a paste event. Typing adds a few
+   characters at a time (a word at most with autocomplete), so one edit that adds a long or multi-line block is refused. */
+const MAX_BURST = 60;
+function isBulkInsert(before, after) {
+  let i = 0, j = 0;
+  while (i < before.length && i < after.length && before[i] === after[i]) i++;
+  while (j < before.length - i && j < after.length - i && before[before.length - 1 - j] === after[after.length - 1 - j]) j++;
+  const added = after.slice(i, after.length - j);
+  return added.length > MAX_BURST || /\S\s*\n\s*\S/.test(added);
+}
+const REFUSED = 'Only your own typing is accepted. Pasted or auto-filled text was not added.';
+/* blocks paste and drop on a box and undoes any other edit that inserts a block. read(e) returns the accepted text; set(v) is for the site itself */
+function typingOnly(el, refuse) {
+  let typed = el.value;
+  const block = e => { e.preventDefault(); if (e.type !== 'dragover') refuse(); };
+  ['paste', 'drop', 'dragover'].forEach(ev => el.addEventListener(ev, block));
+  el.addEventListener('beforeinput', e => { if (/^insertFrom(Paste|Drop|Yank)/.test(e.inputType)) block(e); });
+  return {
+    read(e) { if (!(e && /^history/.test(e.inputType || '')) && isBulkInsert(typed, el.value)) { el.value = typed; refuse(); } return (typed = el.value); },   // history* = undo / redo
+    set(v) { el.value = v; typed = el.value; }
+  };
+}
 const LOC = () => (window.I18N && I18N.lang === 'hi' ? 'hi-IN' : undefined);
 const T = s => (window.I18N ? I18N.t(s) : s); // interface words inside paper content, which js/i18n.js leaves alone
 const dateStr = t => new Date(t).toLocaleDateString(LOC(), { day: '2-digit', month: 'short', year: 'numeric' });
@@ -326,7 +351,6 @@ function startPractice(subjectKey, chapters) {
     }); });
   });
   if (pool.length < 3) { alert('There are not enough questions for ' + chapters.join(', ') + ' yet. Try a full mock test on this subject instead.'); return; }
-  if (active() && !confirm('A test is already in progress. Starting a new one will discard it. Continue?')) return;
   shuffleArr(pool); pool.sort((a, b) => a.seen - b.seen);
   const chosen = []; let marks = 0;
   pool.forEach(c => { if (chosen.length < (BOARD.practiceCount || 12) && marks + c.q.marks <= (BOARD.practiceMarks || 30)) { chosen.push(c); marks += c.q.marks; } });
@@ -335,14 +359,17 @@ function startPractice(subjectKey, chapters) {
   const slots = {}, opt = {};
   chosen.forEach(c => { slots[c.id] = 'pr'; const o = optPerm(c.q); if (o) opt[c.id] = o; });
   const mins = Math.max(5, Math.round(marks * BOARD.minutesPerMark / 5) * 5);
-  saveActive({ id: 'a' + Date.now(), paperId: P.id, mode: 'all', startedAt: Date.now(), endsAt: Date.now() + mins * 60000, answers: {}, flags: {}, seen: {}, cur: 0, self: {},
+  enterFull();
+  liveId = 'a' + Date.now();
+  saveActive({ id: liveId, paperId: P.id, mode: 'all', startedAt: Date.now(), endsAt: Date.now() + mins * 60000, answers: {}, flags: {}, seen: {}, cur: 0, self: {},
     qids: chosen.map(c => c.id), slots, opt, variant: { kind: 'practice', swapped: chosen.length, chapters: chapters.slice(0, 6) } });
   go('#/test');
 }
 function startAttempt(P, mode, kind) {
-  if (active() && !confirm('A test is already in progress. Starting a new one will discard it. Continue?')) return;
+  enterFull();
   const qs = pick(P, mode);
-  saveActive(Object.assign({ id: 'a' + Date.now(), paperId: P.id, mode, startedAt: Date.now(), endsAt: Date.now() + minutesFor(P, qs) * 60000, answers: {}, flags: {}, seen: {}, cur: 0, self: {} }, makeVariant(P, mode, kind)));
+  liveId = 'a' + Date.now();
+  saveActive(Object.assign({ id: liveId, paperId: P.id, mode, startedAt: Date.now(), endsAt: Date.now() + minutesFor(P, qs) * 60000, answers: {}, flags: {}, seen: {}, cur: 0, self: {} }, makeVariant(P, mode, kind)));
   go('#/test');
 }
 
@@ -433,13 +460,54 @@ function spark(vals) {
   document.addEventListener('scroll', hide, true); window.addEventListener('hashchange', hide);
 })();
 
+/* ---------- full screen for the length of a test ----------
+   A web page cannot lock a phone (home and app switching always work; they submit the test), and iPhones do not allow a page to go
+   full screen at all. Where it is allowed, the test starts in full screen and leaving it freezes the test. */
+const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+function fsCall(target, names, arg) {
+  const f = target[names[0]] || target[names[1]]; if (!f) return;
+  try { const p = f.call(target, arg); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+}
+const enterFull = () => { if (!fsEl()) fsCall(document.documentElement, ['requestFullscreen', 'webkitRequestFullscreen'], { navigationUI: 'hide' }); };   // only works inside a tap / click
+const exitFull = () => { if (fsEl()) fsCall(document, ['exitFullscreen', 'webkitExitFullscreen']); };
+
+/* ---------- leaving a test submits it: there is no resume ---------- */
+/* how: 'user' (Submit button), 'time' (clock ran out), 'left' (the student left the test screen) */
+function submitTest(A, at, how) {
+  A.submittedAt = Math.min(at, A.endsAt); A.v = 2;
+  if (how === 'time') A.timedOut = true;
+  if (how === 'left') A.left = true;
+  const all = rawAttempts();
+  if (!all.some(a => a.id === A.id)) saveAttempts([A].concat(all));
+  saveActive(null);
+}
+
+/* A phone or screen seen in an answer photo ends the test, and the attempt records it for the report. The photo is read in the
+   background, so this also marks a test that was submitted while it was being read. */
+function flagCheat(id, cheat) {
+  const S = active();
+  if (S && S.id === id) { S.cheat = cheat; submitTest(S, Date.now(), 'cheat'); }
+  else { const all = rawAttempts(), a = all.find(x => x.id === id); if (!a) return; a.cheat = cheat; saveAttempts(all); }
+  if (location.hash === '#/result/' + id) route(true); else if (!active()) go('#/result/' + id);
+}
+const cheatNote = A => !A.cheat ? '' : `<div class="cheatbox" role="alert"><b>⚠ Cheating detected: another electronic device was used</b>
+  <p>A mobile phone or other electronic screen was seen in the answer photo for question ${+A.cheat.q} on ${new Date(A.cheat.at).toLocaleString(LOC())}. Using another electronic device while giving a test is cheating, so the test was submitted automatically.</p>
+  ${A.cheat.seen ? `<p class="small"><b>Seen in the photo:</b></p><p class="small" translate="no">${esc(A.cheat.seen)}</p>` : ''}
+  <p class="small">This was detected automatically from the photo. The photo itself is not stored.</p></div>`;
+
 /* ---------- router ---------- */
 function route(keepScroll) {
   clearInterval(tick);
-  if (testOff) { const f = testOff; testOff = null; f(); }
   const h = (location.hash || '#/').replace(/^#\/?/, '');
   const [a, b] = h.split('/');
+  if (testOff) { const f = testOff; testOff = null; const sent = f(a === 'test'); if (sent && !(a === 'result' && b === sent)) return go('#/result/' + sent); }   // moved to another page: submitted
   const authed = !!AUTH.user();
+  /* a saved test this page did not start was abandoned (page closed, refreshed or killed by the phone): submit what was saved */
+  const left = authed && active();
+  if (left && left.id !== liveId) {
+    submitTest(left, left.lastAt || Date.now(), 'left');
+    if (location.hash !== '#/result/' + left.id) return go('#/result/' + left.id);
+  }
   document.body.classList.toggle('authed', authed);
   document.body.classList.toggle('testing', authed && a === 'test');
   document.querySelectorAll('[data-nav]').forEach(el => el.classList.toggle('on',
@@ -475,15 +543,9 @@ function route(keepScroll) {
   viewHome();
 }
 window.addEventListener('hashchange', () => route());
+window.addEventListener('pageshow', e => { if (e.persisted) route(); });   // back/forward cache: never show a test that was already submitted
 
 /* ---------- views ---------- */
-function resumeBanner() {
-  const A = active(); if (!A) return '';
-  if (!valid(A)) { saveActive(null); return ''; }
-  const P = paperById(A.paperId);
-  return `<div class="info"><b>Test in progress:</b> ${esc(P.title)} — <a href="#/test"><b>Resume</b></a> (timer keeps running).</div>`;
-}
-
 function viewHome() {
   const BP = PAPERS.filter(p => bdOf(p) === ACTIVE), n = BP.length, done = attempts(), AB = boardOf(ACTIVE), TR = AB && trackOf(AB.track);
   const real = BP.filter(p => p.kind === 'pyq').length, streams = SUBJECTS.some(s => s.stream);
@@ -502,7 +564,7 @@ function viewHome() {
     </div>
     <div class="hero-act"><a class="btn pri" href="#/progress">My progress & report cards</a><a class="btn ghost" href="#/pattern">View paper pattern</a><a class="btn ghost" href="${AB && AB.group ? '#/group/' + AB.group : '#/track/' + (TR ? TR.key : 'board')}">Change exam</a></div>
   </section>
-  ${resumeBanner()}${legacyBanner()}
+  ${legacyBanner()}
   <div class="h-row"><h2>Choose a subject</h2>${streams ? `<div class="seg" role="group" aria-label="Stream">${[['all', 'All subjects'], ['PCM', 'Maths group (PCM)'], ['PCB', 'Biology group (PCB)']].map(([k, l], i) => `<button type="button" class="${i ? '' : 'on'}" data-stream="${k}" aria-pressed="${!i}">${l}</button>`).join('')}</div>` : ''}</div>
   <div class="grid g2" id="subjgrid">
     ${SUBJECTS.map(s => `
@@ -562,7 +624,7 @@ const trackLive = k => trackBoards(k).filter(b => b.status === 'live');
 function viewTracks() {
   const nm = student().name;
   app.innerHTML = `
-  ${resumeBanner()}
+  
   <section class="hub">
     <p class="eyebrow">${nm ? `Welcome back, <b>${esc(nm)}</b>` : 'Mock tests · marks · progress'}</p>
     <h1>What are you preparing for?</h1>
@@ -602,7 +664,7 @@ function viewTrack(key) {
   <section class="track-hero" style="--c1:${t.color};--c2:${t.color2}">
     <span class="track-ic lg">${icon(t.key)}</span>
     <div><div class="track-tag">${esc(t.tag)}</div><h1>${esc(t.name)}</h1><p>${esc(t.blurb)}</p></div>
-  </section>${resumeBanner()}`;
+  </section>`;
   if (key === 'board') {
     /* one card per state board; a card opens that board's page with every class and its subjects (viewGroup) */
     app.innerHTML = head + `<h2 class="sec-h">Choose your board</h2>
@@ -638,7 +700,7 @@ function viewGroup(key) {
     <span class="abbr lg">${esc(g.abbr)}</span>
     <div><div class="track-tag">${live.length ? live.length + (live.length > 1 ? ' classes' : ' class') + ' available' : 'Coming soon'}</div><h1>${esc(g.name)}</h1>
       <p>${esc(g.full)} · <a href="${esc(g.site)}" target="_blank" rel="noopener noreferrer">${esc(g.site.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''))} ↗</a></p></div>
-  </section>${resumeBanner()}
+  </section>
   <h2 class="sec-h">Choose your class</h2>
   <div class="tiles">${live.map(liveTile).join('')}${soon.map(c => soonTile(c, 'Planned. Papers will follow the board\'s own model paper.')).join('')}</div>
   ${planned.map(b => `<div class="notice" style="margin-top:20px"><b>No papers yet.</b> Mock tests for this board are not built. When they are, they will be original practice papers in the board's own layout, labelled as mock tests, and never presented as past board papers.</div>
@@ -656,7 +718,7 @@ function viewClass(key) {
   <section class="track-hero" style="--c1:${b.color};--c2:${t.color2}">
     <span class="cbadge lg">${esc(clsBadge(b.cls))}</span>
     <div><div class="track-tag">${esc(g ? g.name : b.name)} · ${esc(b.medium)}</div><h1>${esc(b.cls || b.name)}</h1><p>${esc(b.blurb)}</p></div>
-  </section>${resumeBanner()}
+  </section>
   <div class="h-row"><h2>Choose a subject</h2>${streams ? `<div class="seg" role="group" aria-label="Stream">${[['all', 'All subjects'], ['PCM', 'Maths group (PCM)'], ['PCB', 'Biology group (PCB)']].map(([k, l], i) => `<button type="button" class="${i ? '' : 'on'}" data-stream="${k}" aria-pressed="${!i}">${l}</button>`).join('')}</div>` : ''}</div>
   <div class="grid g2" id="subjgrid">${ss.map(s => `<a class="card subj" style="--c:${s.color}" href="#/subject/${s.key}" data-streams="${esc(s.stream || '')}">
       <div class="subj-top"><span class="ic">${s.icon}</span>${s.stream ? `<span class="chip gray">${esc(s.stream)}</span>` : ''}</div>
@@ -693,7 +755,7 @@ function viewSubject(key) {
   <div class="crumbs">${boardTrail()} › <a href="#/class/${ACTIVE}">${esc((boardOf(ACTIVE) || {}).cls || 'Subjects')}</a> › ${esc(s.name)}</div>
   <h1>${s.icon} ${esc(s.name)}</h1>
   <p class="muted">${esc(s.blurb)}</p>
-  ${resumeBanner()}
+  
   <div class="tabs"><button class="tab on" data-t="mock">Mock tests</button><button class="tab" data-t="pyq">Previous-year papers</button><button class="tab" data-t="pat">Pattern & chapters</button></div>
   <div id="tabbody"></div>`;
   const body = document.getElementById('tabbody');
@@ -747,8 +809,7 @@ function viewPattern(key) {
   <li>Each subject is <b>80 marks written + 20 marks internal/practical = 100</b>. Only the written part is tested here.</li>
   <li>Maths, Science and Social Science are set as separate <b>40-mark, 2-hour</b> papers on separate days (Algebra, Geometry, Science 1, Science 2, History & Political Science, Geography & Economics), and BoardWise times each one on its own. Language papers are 80 marks, 3 hours.</li>
   <li>Most questions are <b>"attempt any N of M"</b> (for example Q.2A: solve any 2 of 3). Only your best N answers count, exactly as they would in the exam.</li>
-  <li><b>No negative marking.</b> Pass mark: <b>${BOARD.passPercent}%</b> per subject (sources vary between 33% and 35%; confirm with your school).</li>
-  <li>Grade bands used by this site: Distinction 75%+, First Class 60–74%, Second Class 45–59%, Pass Class 35–44%.</li>
+  <li><b>No negative marking.</b> Pass mark on BoardWise: <b>${BOARD.passPercent}%</b> per test; below it the result is Failed. The board's own pass mark is lower (33–35%).</li>
   <li>The Maths and History/Political Science layouts were read from a transcription of the 2025 board papers. The Science, Geography, English, Hindi and Marathi layouts are <b>approximate</b> — the pages that would confirm them could not be read. Each subject below says which it is.</li></ul></div>
   ${list.map(s => `<div style="margin-top:16px"><h2>${s.icon} ${esc(s.name)}</h2>${patternBlock(s)}</div>`).join('')}`;
 }
@@ -774,7 +835,7 @@ function viewInstr(id) {
   app.innerHTML = `
   <div class="crumbs"><a href="#/">Subjects</a> › <a href="#/subject/${S.key}">${esc(S.name)}</a> › ${esc(P.title)}</div>
   <h1>${esc(P.title)}</h1>
-  ${resumeBanner()}
+  
   <div class="card instr">
     <h3>Paper structure</h3>
     ${structureTable(P)}
@@ -784,8 +845,12 @@ function viewInstr(id) {
       ${hasChoice ? '<li><b>Choices:</b> where a question says "Any N of M", answer the number asked. If you answer more, only your <b>best N</b> are counted.</li>' : ''}
       ${BOARD.negative ? `<li><b>Negative marking:</b> +${all[0].marks} for a correct answer, <b>−${all[0].neg || 1}</b> for a wrong answer, 0 for a question left unanswered. Skip a question you cannot narrow down.</li>` : '<li>There is <b>no negative marking</b>. Attempt every question.</li>'}
       ${all.every(q => q.type === 'mcq') ? '<li>Every question is a multiple-choice question and is <b>marked automatically</b> the moment you submit, with a worked solution for each.</li>' : `<li>MCQs and short numeric/word answers are <b>marked automatically</b>. Written answers are <b>checked automatically</b> against the model answer when you submit (final answers and key points). Drawings, proofs and long explanations cannot be checked by a computer, so for those you award your own marks — be honest, that is what makes the score useful. You can always correct the marks of any written answer in the review.</li>`}
-      <li>Use the palette to jump between questions and the flag button to mark questions for review. Answers are saved automatically; refreshing the page will not lose them.</li>
-      <li>${BOARD.passName ? 'Target score' : 'Pass mark'}: ${BOARD.passPercent}%. The result shows grade, section-wise and chapter-wise performance, and you can print a report card.</li>
+      <li>Use the palette to jump between questions and the flag button to mark questions for review.</li>
+      <li>The test opens in <b>full screen</b> where your device allows it, and stays there until you submit. If you leave full screen the test is frozen, and submitted after 10 seconds unless you go back to full screen.</li>
+      <li><b>Stay on the test screen until you finish.</b> If you switch to another tab or app, lock your phone, take a call, close or refresh the page, or open another page, the test is <b>submitted at once</b>. It cannot be resumed.</li>
+      <li><b>Type your own answers.</b> Pasted and auto-filled text is not accepted.</li>
+      ${all.some(q => q.type === 'self') ? '<li><b>Written on paper?</b> Use <b>Take a photo</b> under a written answer: the camera opens inside the test (saved pictures and screenshots cannot be uploaded). Show only your written page. If a phone, screen or other electronic device is seen, the test is submitted and your report records <b>cheating</b>.</li>' : ''}
+      <li>Pass mark: <b>${BOARD.passPercent}%</b>. A score below it is shown as <b>Failed</b>. The result shows grade, section-wise and chapter-wise performance, and you can print a report card.</li>
     </ul>
     ${P.kind === 'pyq' ? `<div class="notice"><b>Board ${esc(P.year)} paper — third-party copy.</b> ${P.note || 'Typed in from a public transcription; not checked against the board PDF.'}</div>`
       : `<div class="notice"><b>Mock test.</b> ${P.note || 'Written from the textbook chapters in the board paper\'s format. Not an actual past paper.'}</div>`}
@@ -805,9 +870,11 @@ function viewInstr(id) {
 }
 
 /* ---------- test runner ---------- */
+/* keep the browser's and extensions' correction and writing-suggestion tools out of the answer box */
+const OWN_WORDS = 'autocomplete="off" autocorrect="off" spellcheck="false" writingsuggestions="false" data-gramm="false" data-gramm_editor="false" data-enable-grammarly="false"';
 function viewTest() {
   let A = active();
-  if (!A) return go('#/');
+  if (!A) return go('#/history');
   if (!valid(A)) { saveActive(null); return go('#/'); }
   if (rawAttempts().some(a => a.id === A.id)) { saveActive(null); return go('#/result/' + A.id); }
   const P = paperById(A.paperId);
@@ -818,15 +885,17 @@ function viewTest() {
   app.innerHTML = `
   <div class="tbar"><div><h2>${esc(P.title)}</h2><span class="muted small">${esc(modeLabel(P, A.mode))} · ${marksOf(qs)} marks · ${diffMix(qs).easy} Easy + ${diffMix(qs).medium} Medium${variantLabel(A) ? ` · <b>${esc(variantLabel(A))}</b>` : ''}</span></div>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${hasHindiQs(P) ? langPicker() : ''}<span class="timer" id="timer">--:--:--</span><button class="btn pri" id="submit">Submit test</button></div></div>
+  <div class="leavewarn" role="note">⚠ <b>Do not leave this screen.</b> Switching tab or app, locking the phone, closing or refreshing submits the test. It cannot be resumed. Keep your screen on.</div>
   <div class="tlayout"><div class="card" id="qbox"></div>
     <aside class="card pal"><h3>Question palette</h3><div id="palette"></div>
       <div id="pace" class="pace small"></div>
       <div class="legend"><span><i style="background:var(--ok-l)"></i>Answered</span><span><i style="background:var(--warn-l)"></i>Seen</span><span><i></i>Not seen</span><span><i style="background:var(--bad)"></i>Flagged</span></div></aside></div>`;
   /* Answers are stamped (A.ats) and merged with the stored copy on every save, so a second tab or a phone tab
-     restored from the background can never overwrite a newer answer. A.tq = seconds spent per question, A.hid = seconds the page was hidden. */
-  A.ats = A.ats || {}; A.tq = A.tq || {}; A.chg = A.chg || {}; A.hid = A.hid || 0;
+     restored from the background can never overwrite a newer answer. A.tq = seconds spent per question. */
+  A.ats = A.ats || {}; A.tq = A.tq || {}; A.chg = A.chg || {};
   let flush = () => {};   // writes whatever is typed in the answer box into the saved answers (set by draw)
-  let done = false, vis = !document.hidden, hiddenAt = vis ? 0 : Date.now(), lastT = Date.now(), undo = null, tcount = 0;
+  let done = false, lastT = Date.now(), undo = null, tcount = 0, away = 0, askingUntil = 0;
+  const stored = () => { const S = active(); return !!S && S.id === A.id; };   // false once another tab has submitted this test
   const pull = () => {
     const S = active(); if (!S || S.id !== A.id) return;
     Object.keys(S.ats || {}).forEach(id => {
@@ -835,12 +904,11 @@ function viewTest() {
     Object.keys(S.seen || {}).forEach(id => { A.seen[id] = 1; });
     Object.keys(S.tq || {}).forEach(id => { A.tq[id] = Math.max(A.tq[id] || 0, S.tq[id]); });
     Object.keys(S.chg || {}).forEach(id => { A.chg[id] = Math.max(A.chg[id] || 0, S.chg[id]); });
-    A.hid = Math.max(A.hid, S.hid || 0);
   };
-  const save = () => { if (done) return; pull(); saveActive(A); };
+  const save = () => { if (done || !stored()) return; pull(); A.lastAt = Date.now(); saveActive(A); };
   const lap = () => { // credit the time since the last lap to the question on screen (only while the page is visible)
     const now = Date.now(), d = Math.min(now - lastT, 120000); lastT = now;
-    if (vis && d > 0 && !done) { const id = qs[A.cur].id; A.tq[id] = (A.tq[id] || 0) + d / 1000; }
+    if (d > 0 && !done) { const id = qs[A.cur].id; A.tq[id] = (A.tq[id] || 0) + d / 1000; }
   };
   const timer = document.getElementById('timer');
   const answeredIn = g => g.qs.filter(q => isAns(A.answers[q.id])).length;
@@ -853,21 +921,28 @@ function viewTest() {
   }
   function updTimer() {
     if (done) return;
+    if (!stored()) { done = true; clearInterval(tick); return go('#/history'); }
     lap();
     const rem = A.endsAt - Date.now();
     timer.textContent = clock(rem);
     timer.className = 'timer' + (rem < 300000 ? ' crit' : rem < 600000 ? ' warn' : '');
-    if (rem <= 0) { clearInterval(tick); return doSubmit(true); }
+    if (rem <= 0) { clearInterval(tick); return doSubmit('time'); }
     qtimeUpd(); pace();
     if (++tcount % 5 === 0) save();
   }
-  function doSubmit(auto) {
-    if (done) return;
-    flush(); lap(); done = true; clearInterval(tick);
-    A.submittedAt = Math.min(Date.now(), A.endsAt); A.v = 2; if (auto) A.timedOut = true;
-    const arr = rawAttempts().filter(a => a.id !== A.id); arr.unshift(A); saveAttempts(arr);
-    saveActive(null);
-    if (auto) alert('Time is up — your test has been submitted.');
+  /* saves the paper as an attempt; false if this test was already closed */
+  function end(how) {
+    if (done) return false;
+    const mine = stored();
+    if (mine) { flush(); lap(); }
+    done = true; clearInterval(tick); clearTimeout(away); unlock(); exitFull();
+    const m = document.getElementById('submodal'); if (m) m.remove();
+    if (mine) submitTest(A, Date.now(), how);
+    return true;
+  }
+  function doSubmit(how) {
+    if (!end(how)) return;
+    if (how === 'time') alert('Time is up — your test has been submitted.');
     go('#/result/' + A.id);
   }
   function nav(i) { flush(); lap(); A.cur = i; save(); draw(); }
@@ -889,26 +964,60 @@ function viewTest() {
     m.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { m.remove(); nav(+b.dataset.i); });
     m.onclick = e => { if (e.target === m) m.remove(); };
     document.getElementById('mback').onclick = () => m.remove();
-    document.getElementById('mgo').onclick = () => { m.remove(); doSubmit(false); };
+    document.getElementById('mgo').onclick = () => { m.remove(); doSubmit('user'); };
     document.getElementById('mback').focus();
   }
   document.getElementById('submit').onclick = finish;
 
-  const onVis = () => {
-    if (document.hidden) flush();
-    lap(); vis = !document.hidden;
-    if (!vis) { hiddenAt = Date.now(); saveActive(A); return; }
-    if (hiddenAt) { A.hid += (Date.now() - hiddenAt) / 1000; hiddenAt = 0; }
-    lastT = Date.now();
-    if (rawAttempts().some(a => a.id === A.id)) { done = true; saveActive(null); return go('#/result/' + A.id); } // already submitted in another tab
-    const S = active(); if (S && S.id !== A.id) { done = true; return go('#/'); }
-    const before = JSON.stringify(A.answers); save();
-    if (JSON.stringify(A.answers) !== before) draw();
-    updTimer();
+  /* Leaving the test screen submits at once: another tab or app, screen lock, home button (visibilitychange), closing or
+     refreshing (pagehide), or another window taking over while this one stays visible, e.g. split screen (blur; the short wait
+     ignores a focus that comes straight back). Opening another page of the site is handled by testOff, called from route(). */
+  const leave = () => { if (end('left')) go('#/result/' + A.id); };
+  const onVis = () => { if (document.hidden) leave(); };
+  const onPageHide = () => { end('left'); };
+  const onBlur = () => { clearTimeout(away); away = setTimeout(() => { if (Date.now() < askingUntil) return onBlur(); if (!document.hasFocus()) leave(); }, 1500); };
+  const onFocus = () => clearTimeout(away);
+  /* left full screen (Esc, back gesture): the questions are covered until the student returns; 10 seconds, then it is submitted */
+  let lock = null, lockTimer = 0, wake = null;
+  const unlock = () => { clearInterval(lockTimer); if (lock) lock.remove(); lock = null; };
+  const onFull = () => {
+    if (done) return;
+    if (fsEl()) return unlock();
+    if (lock) return;
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    let secs = 10;
+    lock = document.createElement('div'); lock.className = 'modal lockbox';
+    lock.innerHTML = `<div class="card mbox" role="alertdialog" aria-modal="true" aria-label="Test frozen"><h3 style="margin-top:0">⚠ You left full screen</h3>
+      <p>The test is frozen. Return to full screen now, or it is submitted in <b id="locksec">${secs}</b> seconds.</p>
+      <div class="btnrow"><button class="btn pri" id="lockgo">Return to full screen</button></div></div>`;
+    document.body.appendChild(lock);
+    lock.querySelector('#lockgo').onclick = enterFull;
+    lockTimer = setInterval(() => {
+      if (Date.now() < askingUntil) return;   // answering the camera permission box
+      if (--secs <= 0) { unlock(); leave(); } else { const b = lock && lock.querySelector('#locksec'); if (b) b.textContent = secs; }
+    }, 1000);
   };
-  const onHide = () => { flush(); lap(); if (!done) saveActive(A); };
-  document.addEventListener('visibilitychange', onVis); window.addEventListener('pagehide', onHide);
-  testOff = () => { document.removeEventListener('visibilitychange', onVis); window.removeEventListener('pagehide', onHide); onHide(); done = true; flush = () => {}; const m = document.getElementById('submodal'); if (m) m.remove(); };
+  /* keep the screen on: a phone that locks while the student writes on paper would submit the test */
+  const keepAwake = () => { if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { if (done) w.release(); else wake = w; }).catch(() => {}); };
+  const noCopy = e => e.preventDefault();   // no copying questions out, no long-press / right-click menu
+  const listen = on => {
+    const f = on ? 'addEventListener' : 'removeEventListener';
+    document[f]('visibilitychange', onVis); window[f]('pagehide', onPageHide); window[f]('blur', onBlur); window[f]('focus', onFocus);
+    document[f]('fullscreenchange', onFull); document[f]('webkitfullscreenchange', onFull);
+    ['copy', 'cut', 'contextmenu'].forEach(ev => document[f](ev, noCopy));
+    if (on) keepAwake(); else { unlock(); if (wake) wake.release().catch(() => {}); wake = null; }
+  };
+  listen(true);
+  /* staying = the same test is only being redrawn (question language changed). Returns the attempt id if this submitted it. */
+  testOff = staying => {
+    listen(false); clearTimeout(away);
+    const m = document.getElementById('submodal'); if (m) m.remove();
+    let sent = null;
+    if (staying) { flush(); lap(); save(); done = true; }
+    else { const mine = stored(); if (end('left') && mine) sent = A.id; }
+    flush = () => {};
+    return sent;
+  };
 
   function secStat() {
     const el = document.getElementById('secstat'); if (!el) return;
@@ -930,35 +1039,34 @@ function viewTest() {
     el.querySelectorAll('.pb').forEach(b => b.onclick = () => nav(+b.dataset.i));
     secStat(); pace();
   }
-  /* "Wrote it on paper? Add a photo": a vision model copies the handwriting into text, the student checks and fixes it, and only
-     then does it become part of the answer (so it is marked like any typed answer, and a misread word never costs marks unseen). */
+  /* "Wrote it on paper? Take a photo": a vision model copies the handwriting into text, the student checks and fixes it, and only
+     then does it become part of the answer (so it is marked like any typed answer, and a misread word never costs marks unseen).
+     The camera opens inside the page: the phone's camera app or gallery would leave the test screen (which submits it), and a
+     live camera also means no saved pictures or screenshots can be put in. */
   const PHOTO_MSG = { off: 'Photo reading is not available right now.', image: 'That file could not be used as a photo. Try a clear picture of the page (JPG or PNG).', busy: 'We could not read that photo right now. Try again in a moment, or type the answer.',
-    limit: 'You have used the photo reader a lot this hour. Please type this answer, or try again later.', signin: 'Please sign in to use photo answers.', old: 'Photo reading is not switched on yet.', net: 'No connection. Try again when you are online.' };
-  function photoUI(q, ans, setV) {
+    limit: 'You have used the photo reader a lot this hour. Please type this answer, or try again later.', signin: 'Please sign in to use photo answers.', old: 'Photo reading is not switched on yet.', net: 'No connection. Try again when you are online.',
+    printed: 'Only your own handwriting is accepted. Printed or typed pages are not read.', device: 'Take the photo again with only your written page in the picture: no phone or screen.' };
+  function photoUI(q, ans, add) {
     const box = document.getElementById('photo'); if (!box || !ans || !window.AIG || !AIG.photoReady) return;
     const still = () => qs[A.cur] === q && document.getElementById('photo') === box && !done;
     let busy = false;
-    /* Two ways in: "Take a photo" (the phone's camera app opens directly; on a computer a live camera preview opens here) and "Upload a photo". */
-    const touch = !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
     function idle(msg, ok) {
       box.innerHTML = `<span class="small muted photohint">Wrote it on paper?</span>
-        <label class="btn sm photobtn" id="phcamlbl">📷 Take a photo${touch ? '<input type="file" accept="image/*" capture="environment" hidden id="phcam">' : ''}</label>
-        <label class="btn sm photobtn">🖼 Upload a photo<input type="file" accept="image/*" hidden id="photofile"></label>
-        <span class="small ${ok ? 'saved' : 'muted'}">${esc(msg || 'We read your handwriting into text. You check it before it is used.')}</span>`;
-      const pick = e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) run(f); };
-      box.querySelector('#photofile').onchange = pick;
-      if (touch) box.querySelector('#phcam').onchange = pick;
-      else box.querySelector('#phcamlbl').onclick = e => { e.preventDefault(); camera(); };
+        <button type="button" class="btn sm photobtn" id="phcam">📷 Take a photo</button>
+        <span class="small ${ok ? 'saved' : 'muted'}">${esc(msg || 'Only your written page in the picture. A phone or screen in view ends the test.')}</span>`;
+      box.querySelector('#phcam').onclick = camera;
     }
     async function camera() {
       if (busy) return;
-      if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return idle('This browser cannot open the camera here. Use "Upload a photo" instead.');
+      if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return idle('This browser cannot open the camera here. Please type your answer.');
       let stream;
+      askingUntil = Date.now() + 30000;   // the browser's "allow camera?" box takes the focus: that is not leaving the test
       try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false }); }
-      catch (e) { return idle(e && e.name === 'NotAllowedError' ? 'Camera permission was blocked. Allow the camera for this site, or use "Upload a photo".' : 'No camera was found. Use "Upload a photo" instead.'); }
+      catch (e) { return idle(e && e.name === 'NotAllowedError' ? 'Camera permission was blocked. Allow the camera for this site, or type your answer.' : 'No camera was found. Please type your answer.'); }
+      finally { askingUntil = Date.now() + 5000; }
       if (!still()) { stream.getTracks().forEach(t => t.stop()); return; }
       box.innerHTML = `<div class="photocam"><video id="phvid" autoplay playsinline muted></video>
-        <div class="small muted">Hold the page flat, in good light, so the writing fills the picture.</div>
+        <div class="small muted">Hold the page flat, in good light, so the writing fills the picture. Keep phones and screens out of the picture.</div>
         <div class="row"><button class="btn sm pri" id="phsnap">📸 Capture</button> <button class="btn sm" id="phstop">Cancel</button></div></div>`;
       const v = box.querySelector('#phvid'); v.srcObject = stream;
       const stop = () => { clearInterval(watch); stream.getTracks().forEach(t => t.stop()); };
@@ -973,23 +1081,31 @@ function viewTest() {
     }
     async function run(f) {
       if (busy) return; busy = true;
+      const num = A.cur + 1;
       box.innerHTML = '<span class="aibar"><span class="spin"></span> Reading your handwriting…</span>';
       let r; try { r = await AIG.transcribe(f); } catch (e) { r = { error: 'busy' }; }
-      busy = false; if (!still()) return;
+      busy = false;
+      if (r.device === 'confirmed') return flagCheat(A.id, { q: num, at: Date.now(), seen: r.seen });
+      if (!still()) return;
       if (r.error) return idle(PHOTO_MSG[r.error] || PHOTO_MSG.busy);
+      if (r.device) return idle(PHOTO_MSG.device);
+      if (r.printed) return idle(PHOTO_MSG.printed);
       if (!r.text) return idle('We could not find any handwriting in that photo. Try again in good light, with the page flat and filling the picture.');
       review(r);
     }
     function review(r) {
       box.innerHTML = `<div class="photoreview"><b>Check what we read</b>
         <div class="small muted">Fix anything that is wrong: this is exactly what will be marked. Words shown as [?] could not be read.${r.notes ? ' ' + esc(r.notes) : ''}${r.truncated ? ' Only the first part of a very long answer was kept.' : ''}</div>
-        <textarea class="ans" id="phtxt">${esc(r.text)}</textarea>
+        <textarea class="ans" id="phtxt" ${OWN_WORDS} translate="no">${esc(r.text)}</textarea>
+        <div class="small anote" id="phnote" role="status"></div>
         <div class="row"><button class="btn sm pri" id="phuse">Use this text</button> <button class="btn sm" id="phno">Cancel</button></div></div>`;
       const t = box.querySelector('#phtxt'); t.focus();
+      const own = typingOnly(t, () => { box.querySelector('#phnote').textContent = REFUSED; });   // corrections must be typed too
+      t.addEventListener('input', e => own.read(e));
       box.querySelector('#phno').onclick = () => idle();
       box.querySelector('#phuse').onclick = () => {
-        const v = t.value.trim(); if (!v) return;
-        const cur = ans.value.trim(); ans.value = cur ? cur + '\n' + v : v; setV(ans.value);
+        const v = own.read().trim(); if (!v) return;
+        add(v);
         idle('✓ Added to your answer. Read it once more before you submit.', true);
       };
     }
@@ -1002,14 +1118,14 @@ function viewTest() {
     const v = A.answers[q.id];
     let input = '';
     if (q.type === 'mcq') input = q.options.map((o, i) => `<label class="opt ${Number(v) === i && isAns(v) ? 'sel' : ''}"><input type="radio" name="o" value="${i}" ${Number(v) === i && isAns(v) ? 'checked' : ''}><span><b>${letter(i)}.</b> ${o}</span></label>`).join('');
-    else if (q.type === 'num') input = `<input class="ans" id="ans" autocomplete="off" placeholder="${esc(q.hint || 'Type your answer')}" value="${esc(v || '')}">`;
-    else input = `<textarea class="ans" id="ans" placeholder="Write your answer here, as you would in the answer book…">${esc(v || '')}</textarea>`;
+    else if (q.type === 'num') input = `<input class="ans" id="ans" ${OWN_WORDS} placeholder="${esc(q.hint || 'Type your answer')}" value="${esc(v || '')}">`;
+    else input = `<textarea class="ans" id="ans" ${OWN_WORDS} translate="no" placeholder="Write your answer here, as you would in the answer book…">${esc(v || '')}</textarea>`;
     document.getElementById('qbox').innerHTML = `
       <div class="qhead"><div><span class="chip">Q${A.cur + 1} of ${qs.length}</span> <span class="chip gray">${q.neg ? `+${q.marks} / −${q.neg}` : `${q.marks} mark${q.marks > 1 ? 's' : ''}`}</span> ${diffChip(q, minLabel(q.marks * perMark))} <span class="chip gray" id="qtime"></span></div>
         <button class="btn sm ${A.flags[q.id] ? 'danger' : ''}" id="flag">${A.flags[q.id] ? '⚑ Flagged' : '⚐ Flag for review'}</button></div>
       <div class="secinfo"><b>${esc(q.sec.title)}</b>${n < g.qs.length ? ` — <b>Attempt any ${n} of ${g.qs.length}</b>` : ''}${q.sec.instruction ? ' — ' + esc(q.sec.instruction) : ''}
         <div style="margin-top:6px"><span id="secstat" class="chip gray"></span></div>${q.sec.passage ? `<div class="pass">${q.sec.passage}</div>` : ''}</div>
-      <div class="qtext">${q.q}</div>${figHtml(q, false)}${input}${q.type !== 'mcq' && q.type !== 'num' ? '<div id="photo" class="photo"></div>' : ''}
+      <div class="qtext">${q.q}</div>${figHtml(q, false)}${input}${q.type !== 'mcq' ? '<div id="anote" class="small anote" role="status"></div>' : ''}${q.type !== 'mcq' && q.type !== 'num' ? '<div id="photo" class="photo"></div>' : ''}
       <div class="qtools">${isAns(v) ? '<button class="btn sm" id="clear">Clear answer</button>' : ''}${undo ? '<span class="small muted">Answer cleared.</span> <button class="btn sm pri" id="undo">Undo</button>' : ''}${isAns(v) ? '<span class="small saved">✓ Saved</span>' : ''}</div>
       <div class="qfoot"><button class="btn" id="prev" ${A.cur === 0 ? 'disabled' : ''}>‹ Previous</button>
         <button class="btn pri" id="next" ${A.cur === qs.length - 1 ? 'disabled' : ''}>Next ›</button></div>`;
@@ -1027,17 +1143,13 @@ function viewTest() {
       r.onchange = pick; r.onclick = pick;
     });
     const ans = document.getElementById('ans');
-    flush = () => { const a = document.getElementById('ans'); if (a && !done && qs[A.cur] === q) setV(a.value); };
+    const own = ans && typingOnly(ans, () => { const n = document.getElementById('anote'); if (n) n.textContent = REFUSED; });
+    /* every read of the box goes through the guard, so inserted blocks never reach the saved answer */
+    const take = e => { if (own && !done && qs[A.cur] === q) setV(own.read(e)); };
+    flush = () => take();
     /* phone keyboards (autocorrect, voice, swipe) do not always fire 'input' for the last word: also save on change / blur / composition end */
-    if (ans) ['input', 'change', 'blur', 'compositionend', 'keyup'].forEach(ev => ans.addEventListener(ev, () => setV(ans.value)));
-    /* Answers must be typed by the student: pasting and dropping text into the answer box is blocked, so what is stored,
-       marked and printed is exactly what they wrote. (Typing, voice typing and the keyboard's own suggestions still work.) */
-    if (ans && q.type !== 'mcq') {
-      const block = e => e.preventDefault();
-      ['paste', 'drop', 'dragover'].forEach(ev => ans.addEventListener(ev, block));
-      ans.addEventListener('beforeinput', e => { if (/^insertFrom(Paste|Drop|Yank)/.test(e.inputType)) block(e); });
-    }
-    if (q.type !== 'mcq' && q.type !== 'num') photoUI(q, ans, setV);
+    if (ans) ['input', 'change', 'blur', 'compositionend', 'keyup'].forEach(ev => ans.addEventListener(ev, take));
+    if (q.type !== 'mcq' && q.type !== 'num') photoUI(q, ans, v => { const cur = ans.value.trim(); own.set(cur ? cur + '\n' + v : v); setV(ans.value); });
     document.getElementById('flag').onclick = () => { A.flags[q.id] = !A.flags[q.id]; if (!A.flags[q.id]) delete A.flags[q.id]; save(); draw(); };
     document.getElementById('prev').onclick = () => nav(A.cur - 1);
     document.getElementById('next').onclick = () => nav(A.cur + 1);
@@ -1073,7 +1185,7 @@ function viewResult(id) {
   const P = paperById(A.paperId);
   const S = subj(P.subject);
   app.innerHTML = `<div class="crumbs"><a href="#/">Subjects</a> › <a href="#/subject/${S.key}">${esc(S.name)}</a> › Result</div>
-    <h1>Result — ${esc(P.title)}</h1><div id="sum"></div>${hasHindiQs(P) ? langPicker() : ''}<div id="rev"></div>`;
+    <h1>Result — ${esc(P.title)}</h1>${cheatNote(A)}<div id="sum"></div>${hasHindiQs(P) ? langPicker() : ''}<div id="rev"></div>`;
   let filter = 'all';
   let aiState = null;   // null | 'run' | 'fail'
   const aiLive = () => location.hash === '#/result/' + A.id;
@@ -1112,11 +1224,11 @@ function viewResult(id) {
     <div class="card"><div class="score">
       <div class="ring ${g.cls}" style="--p:${Math.max(0, r.pct)}"><div><div><b>${fmt(r.got)}</b><br><span class="muted">/ ${r.total}</span></div></div></div>
       <div style="flex:1;min-width:260px"><h2 style="margin-bottom:4px">${fmt(r.pct)}% — ${g.label}</h2>
-        <span class="chip ${passed ? 'ok' : 'bad'}">${passed ? (BOARD.passYes || 'PASS') : (BOARD.passNo || 'BELOW PASS MARK')} (${BOARD.passName || 'pass'} ${BOARD.passPercent}%)</span>${variantLabel(A) ? ` <span class="chip gray">${esc(variantLabel(A))}</span>` : ''}
+        <span class="chip ${passed ? 'ok' : 'bad'}">${passed ? 'PASSED' : 'FAILED'} (pass mark ${BOARD.passPercent}%)</span>${variantLabel(A) ? ` <span class="chip gray">${esc(variantLabel(A))}</span>` : ''}
         ${aiBanner(r)}
         ${r.selfAuto ? `<p class="small" style="margin-top:10px">✅ <b>${r.selfAuto}</b> written answer(s) were checked automatically against the model answer. Disagree with one? Change its marks in the review below — your marks always win.</p>` : ''}
         ${r.selfPending ? `<p class="small" style="margin-top:10px"><b>${r.selfPending}</b> written answer(s) cannot be checked automatically (drawings, proofs, long explanations) — scroll to the review and award yourself marks against the model answer. Score updates live.</p>` : ''}
-        <p class="small muted">Time taken: ${dur(r.secsTaken)} of ${dur(A.endsAt - A.startedAt === 0 ? 0 : (A.endsAt - A.startedAt) / 1000)}${A.timedOut ? ' · <b>⏰ time was up, so the paper was submitted automatically</b>' : ''}${sk.cur ? ` · <b>🔥 ${sk.cur}-day streak</b>` : ''}</p></div>
+        <p class="small muted">Time taken: ${dur(r.secsTaken)} of ${dur(A.endsAt - A.startedAt === 0 ? 0 : (A.endsAt - A.startedAt) / 1000)}${A.timedOut ? ' · <b>⏰ time was up, so the paper was submitted automatically</b>' : ''}${A.left ? ' · ' + '<b>⚠ you left the test screen, so the paper was submitted automatically</b>' : ''}${sk.cur ? ` · <b>🔥 ${sk.cur}-day streak</b>` : ''}</p></div>
       <div class="kpis"><div class="kpi"><b style="color:var(--ok)">${r.correct}</b>auto-marked correct</div><div class="kpi"><b style="color:var(--bad)">${r.wrong}</b>incorrect</div>
         <div class="kpi"><b>${r.skip}</b>not attempted</div>${r.selfDone + r.selfPending ? `<div class="kpi"><b style="color:var(--warn)">${r.selfDone + r.selfPending}</b>written${r.selfPending ? ` (${r.selfPending} to mark)` : ' — all marked'}</div>` : ''}</div>
     </div></div>
@@ -1249,7 +1361,7 @@ function viewResult(id) {
       let body = '';
       if (q.type === 'mcq') body = q.options.map((o, i) => `<div class="optr ${i === q.answer ? 'right' : ''} ${isAns(v) && mcqIdx(v) === i ? 'mine ' + (i === q.answer ? '' : 'wrong') : ''}"><b>${letter(i)}.</b> ${o} ${i === q.answer ? T('✔ correct') : ''}${isAns(v) && mcqIdx(v) === i && i !== q.answer ? ' ' + T('✘ your answer') : ''}</div>`).join('');
       else if (q.type === 'num') body = `<div class="your"><b>${T('Your answer:')}</b> ${ansDisplay(q, v)}</div><div><b>Correct answer:</b> ${esc(q.accept[0])}</div>`;
-      else body = `<div class="your"><b>${T('Your answer:')}</b>\n${ansDisplay(q, v)}</div>`;
+      else body = `<div class="your" translate="no"><b>${T('Your answer:')}</b>\n${ansDisplay(q, v)}</div>`;
       const manual = A.self && A.self[q.id] != null;
       const ai = A.ai && A.ai[q.id];
       const why = !auto ? '' : auto.kind === 'answer' ? `Matched ${fmt(auto.hit)} of ${auto.pts} final answer${auto.pts > 1 ? 's' : ''} in the model answer.` : `Covers ${fmt(auto.hit)} of ${auto.pts} key points of the model answer.`;
@@ -1283,11 +1395,11 @@ function viewResult(id) {
 /* ---------- history ---------- */
 function viewHistory() {
   const arr = attempts();
-  app.innerHTML = `<h1>My results</h1>${resumeBanner()}` + (arr.length ? `
+  app.innerHTML = `<h1>My results</h1>` + (arr.length ? `
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><a class="btn" href="#/progress">📈 Progress</a><button class="btn" id="csv">⬇ Export CSV</button></div>
     <div class="card"><div class="tscroll"><table><tr><th>Date</th><th>Paper</th><th>Score</th><th>Grade</th><th></th></tr>
     ${arr.map(a => { const P = paperById(a.paperId); const r = evaluate(a), g = gradeOf(r.pct);
-      return `<tr><td class="nowrap">${new Date(a.submittedAt).toLocaleString(LOC())}</td><td>${esc(P.title)}<div class="small muted">${esc(modeLabel(P, a.mode))}${variantLabel(a) ? ' · ' + esc(variantLabel(a)) : ''}</div></td><td class="nowrap">${fmt(r.got)} / ${r.total} (${fmt(r.pct)}%)</td><td>${g.label}${r.selfPending ? ' <span class="chip warn">needs your marks</span>' : ''}</td>
+      return `<tr><td class="nowrap">${new Date(a.submittedAt).toLocaleString(LOC())}</td><td>${esc(P.title)}<div class="small muted">${esc(modeLabel(P, a.mode))}${variantLabel(a) ? ' · ' + esc(variantLabel(a)) : ''}</div></td><td class="nowrap">${fmt(r.got)} / ${r.total} (${fmt(r.pct)}%)</td><td>${g.label}${r.selfPending ? ' <span class="chip warn">needs your marks</span>' : ''}${a.left ? ' <span class="chip gray">auto-submitted: left the test</span>' : ''}${a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td>
       <td class="right nowrap"><a class="btn sm" href="#/result/${a.id}">View</a> <a class="btn sm" href="#/report/${a.id}">Report</a> <button class="btn sm danger" data-del="${a.id}">Delete</button></td></tr>`; }).join('')}</table></div></div>`
     : '<div class="card empty">You have not taken any test yet.<br><br><a class="btn pri" href="#/">Pick a subject</a></div>');
   const csv = document.getElementById('csv'); if (csv) csv.onclick = exportCSV;
@@ -1297,11 +1409,11 @@ function viewHistory() {
 function exportCSV() {
   const st = student();
   const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const rows = [['Date', 'Student', 'Email', 'Subject', 'Paper', 'Mode', 'Marks obtained', 'Total marks', 'Percent', 'Grade', 'Result', 'Minutes taken', 'Seconds taken', 'Accuracy %', 'Attempt rate %', 'Self-marking pending']];
+  const rows = [['Date', 'Student', 'Email', 'Subject', 'Paper', 'Mode', 'Marks obtained', 'Total marks', 'Percent', 'Grade', 'Result', 'Minutes taken', 'Seconds taken', 'Accuracy %', 'Attempt rate %', 'Self-marking pending', 'Test integrity']];
   attempts().slice().reverse().forEach(a => {
     const P = paperById(a.paperId), r = evaluate(a), g = gradeOf(r.pct);
     rows.push([new Date(a.submittedAt).toISOString().slice(0, 16).replace('T', ' '), st.name, st.email, subj(P.subject).name, P.title, modeLabel(P, a.mode) + (variantLabel(a) ? ' · ' + variantLabel(a) : ''),
-      fmt(r.got), r.total, fmt(r.pct), g.label, r.pct >= BOARD.passPercent ? (BOARD.passYes ? 'On target' : 'Pass') : (BOARD.passNo ? 'Below target' : 'Below pass mark'), Math.round(r.secsTaken / 60), Math.round(r.secsTaken), r.acc == null ? '' : fmt(Math.round(r.acc)), fmt(Math.round(r.attemptRate)), r.selfPending]);
+      fmt(r.got), r.total, fmt(r.pct), g.label, r.pct >= BOARD.passPercent ? 'Passed' : 'Failed', Math.round(r.secsTaken / 60), Math.round(r.secsTaken), r.acc == null ? '' : fmt(Math.round(r.acc)), fmt(Math.round(r.attemptRate)), r.selfPending, a.cheat ? 'Cheating: electronic device seen in a photo' : a.left ? 'Left the test screen' : '']);
   });
   const blob = new Blob(['﻿' + rows.map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'boardwise-results.csv';
@@ -1441,7 +1553,7 @@ function viewProgress() {
   weak.sort((a, b) => a.p - b.p);
   const all = list.map(x => x.r.pct), avg = all.length ? all.reduce((a, b) => a + b, 0) / all.length : 0;
   app.innerHTML = `
-  <h1>My progress</h1>${resumeBanner()}
+  <h1>My progress</h1>
   <p class="small muted noprint">Showing results for <b>${esc(st.name || st.email)}</b> only. Your details for report cards are on your <a href="#/profile">profile</a>.</p>
   ${list.length ? `
   <div class="kpis" style="margin:16px 0"><div class="kpi"><b>${list.length}</b>tests taken</div><div class="kpi"><b>${fmt(avg)}%</b>average score</div>
@@ -1452,7 +1564,7 @@ function viewProgress() {
     <div class="card"><h3>Focus first — weakest chapters</h3>${weak.length ? `<div class="tscroll"><table class="wk">${weak.slice(0, 8).map(w => `<tr><td>${esc(w.k)}<div class="small muted">${esc(w.s.name)}</div></td><td class="nowrap">${fmt(w.p)}%</td><td style="min-width:70px">${bar(w.got, w.tot)}</td><td class="right"><button class="btn sm" data-prac="${esc(w.s.key)}" data-chap="${esc(w.k)}" title="A short drill on this chapter">Practice ›</button></td></tr>`).join('')}</table></div><p class="small muted" style="margin:8px 0 0">Each button builds a drill of up to 12 questions from that chapter, new questions first.</p>` : '<p class="muted">Not enough data yet.</p>'}</div>
   </div>
   <div class="card" style="margin-top:16px"><h3>Subject-wise</h3><div class="tscroll"><table><tr><th>Subject</th><th>Tests</th><th>Best</th><th>Average</th><th>Latest</th><th>Trend</th><th>Grade (best)</th></tr>
-    ${ss.map(x => `<tr><td>${x.s.icon} <a href="#/subject/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td>${spark(x.pcts)}</td><td><span class="chip ${gradeOf(x.best).min >= 45 ? 'ok' : gradeOf(x.best).min >= BOARD.passPercent ? 'warn' : 'bad'}">${gradeOf(x.best).label}</span></td></tr>`).join('')}</table></div>
+    ${ss.map(x => `<tr><td>${x.s.icon} <a href="#/subject/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td>${spark(x.pcts)}</td><td><span class="chip ${x.best >= BOARD.passPercent ? 'ok' : 'bad'}">${gradeOf(x.best).label}</span></td></tr>`).join('')}</table></div>
     <p class="small muted" style="margin-bottom:0">Includes part-paper and single-section attempts, so compare full papers with full papers where you can.</p></div>
   <div style="margin:16px 0;display:flex;gap:8px;flex-wrap:wrap"><a class="btn pri" href="#/report">🖨 Overall report card (print / PDF)</a><button class="btn" id="csv">⬇ Export CSV</button><a class="btn" href="#/history">All results</a></div>`
   : '<div class="card empty" style="margin-top:16px">No tests yet — your scores, trend and weak chapters will show up here after your first test.<br><br><a class="btn pri" href="#/">Pick a subject</a></div>'}`;
@@ -1481,10 +1593,11 @@ function viewReport(id) {
   const strong = chaps.slice(-2).reverse().filter(c => c[1].got / c[1].tot >= .6), weak = chaps.slice(0, 3).filter(c => c[1].got / c[1].tot < .6);
   app.innerHTML = `<div class="noprint" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><button class="btn pri" id="print">🖨 Print / Save as PDF</button><a class="btn" href="#/result/${A.id}">‹ Back to result</a></div>
   <div class="card report">${reportHead('Practice Test Report Card', [P])}
+    ${cheatNote(A)}
     <table class="rinfo"><tr><td><b>Subject</b></td><td>${esc(S.name)}</td><td><b>Paper</b></td><td colspan="3">${esc(P.title)} — ${esc(modeLabel(P, A.mode))}${variantLabel(A) ? ' · ' + esc(variantLabel(A)) : ''}${P.kind === 'pyq' ? ' (Board ' + esc(P.year) + ', third-party copy)' : P.kind === 'practice' ? ' (practice set)' : ' (mock test)'}</td></tr>
     <tr><td><b>Date</b></td><td>${dateStr(A.submittedAt)}</td><td><b>Time taken</b></td><td>${dur(r.secsTaken)} of ${dur((A.endsAt - A.startedAt) / 1000)}</td><td><b>Pass mark</b></td><td>${BOARD.passPercent}%</td></tr></table>
     <div class="rscore"><div class="rbig"><b>${fmt(r.got)}</b> / ${r.total}</div><div class="rbig2">${fmt(r.pct)}%</div>
-      <div><span class="chip ${g.min >= 45 ? 'ok' : g.min >= 35 ? 'warn' : 'bad'}" style="font-size:1rem">${g.label}</span> <span class="chip ${passed ? 'ok' : 'bad'}" style="font-size:1rem">${passed ? (BOARD.passYes || 'PASS') : (BOARD.passNo || 'BELOW PASS MARK')}</span></div></div>
+      <div><span class="chip ${passed ? 'ok' : 'bad'}" style="font-size:1rem">${g.label}</span> <span class="chip ${passed ? 'ok' : 'bad'}" style="font-size:1rem">${passed ? 'PASSED' : 'FAILED'}</span></div></div>
     ${r.selfPending ? `<p class="small"><b>Note:</b> ${r.selfPending} written answer(s) could not be auto-checked and were not marked yet, so they count as 0.</p>` : ''}
     <h3>Section-wise marks</h3><table class="rtab"><tr><th>Section</th><th>Marks</th><th>%</th><th style="width:30%">Performance</th></tr>${Object.entries(r.secs).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="nowrap">${fmt(v.got)} / ${v.tot}</td><td>${fmt(v.tot ? v.got / v.tot * 100 : 0)}</td><td>${bar(v.got, v.tot)}</td></tr>`).join('')}
       <tr><td><b>Total</b></td><td><b>${fmt(r.got)} / ${r.total}</b></td><td><b>${fmt(r.pct)}</b></td><td></td></tr></table>
@@ -1507,10 +1620,11 @@ function viewOverallReport() {
     const weak = []; ss.forEach(x => Object.entries(x.chaps).forEach(([k, v]) => { if (v.tot >= 3) weak.push({ s: x.s, k, p: v.got / v.tot * 100, got: v.got, tot: v.tot }); })); weak.sort((a, b) => a.p - b.p);
     return `<div class="rscore"><div class="rbig"><b>${list.length}</b> tests</div><div class="rbig2">${fmt(avgAll)}% avg</div><div class="small">Average of each subject's best score: <b>${fmt(bestSum)}%</b> (${ss.length} of ${SUBJECTS.length} subjects attempted)</div></div>
     <h3>Subject-wise</h3><table class="rtab"><tr><th>Subject</th><th>Tests</th><th>Best</th><th>Average</th><th>Latest</th><th>Grade (best)</th><th>Result</th></tr>
-    ${ss.map(x => `<tr><td>${esc(x.s.name)}</td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td>${gradeOf(x.best).label}</td><td>${x.best >= BOARD.passPercent ? 'Pass' : 'Below pass mark'}</td></tr>`).join('')}</table>
+    ${ss.map(x => `<tr><td>${esc(x.s.name)}</td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td>${gradeOf(x.best).label}</td><td>${x.best >= BOARD.passPercent ? 'Passed' : 'Failed'}</td></tr>`).join('')}</table>
+    ${list.some(x => x.a.cheat) ? `<div class="cheatbox"><b>⚠ Cheating detected in ${list.filter(x => x.a.cheat).length} test(s)</b><p>A mobile phone or other electronic screen was seen in an answer photo. These tests are marked in the test log below.</p></div>` : ''}
     <h3>Score trend</h3>${trendSvg(list.slice(-20).map(x => ({ v: x.r.pct, t: x.P.title, d: x.a.submittedAt })), 640, 190)}
     <h3>Chapters needing revision</h3>${weak.length ? `<table class="rtab"><tr><th>Chapter</th><th>Subject</th><th>Marks</th><th>%</th><th style="width:30%">Performance</th></tr>${weak.slice(0, 8).map(w => `<tr><td>${esc(w.k)}</td><td>${esc(w.s.name)}</td><td class="nowrap">${fmt(w.got)} / ${w.tot}</td><td>${fmt(w.p)}</td><td>${bar(w.got, w.tot)}</td></tr>`).join('')}</table>` : '<p class="muted">Not enough data yet.</p>'}
-    <h3>Test log</h3><table class="rtab"><tr><th>Date</th><th>Paper</th><th>Score</th><th>Grade</th></tr>${list.slice().reverse().slice(0, 25).map(x => `<tr><td class="nowrap">${dateStr(x.a.submittedAt)}</td><td>${esc(x.P.title)} <span class="small muted">· ${esc(modeLabel(x.P, x.a.mode))}</span></td><td class="nowrap">${fmt(x.r.got)} / ${x.r.total} (${fmt(x.r.pct)}%)</td><td>${gradeOf(x.r.pct).label}</td></tr>`).join('')}</table>`;
+    <h3>Test log</h3><table class="rtab"><tr><th>Date</th><th>Paper</th><th>Score</th><th>Grade</th></tr>${list.slice().reverse().slice(0, 25).map(x => `<tr><td class="nowrap">${dateStr(x.a.submittedAt)}</td><td>${esc(x.P.title)} <span class="small muted">· ${esc(modeLabel(x.P, x.a.mode))}</span>${x.a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td><td class="nowrap">${fmt(x.r.got)} / ${x.r.total} (${fmt(x.r.pct)}%)</td><td>${gradeOf(x.r.pct).label}</td></tr>`).join('')}</table>`;
   })() : '<p class="muted">No tests taken yet.</p>'}
   ${reportFoot}</div>`;
   document.getElementById('print').onclick = () => window.print();
@@ -1589,7 +1703,6 @@ function renderUserbox() {
   const sl = document.getElementById('syncline'); if (sl) sl.innerHTML = `<span class="sdot ${si[0]}"></span> ${esc(si[1])}`;
 }
 async function doSignOut() {
-  if (active() && !confirm('A test is in progress on this device. It stays saved under your account, but the timer keeps running. Sign out anyway?')) return;
   await AUTH.signOut(); setLanded(false); nextHash = ''; location.hash = '#/login'; route();
 }
 
@@ -1618,7 +1731,7 @@ function viewProfile() {
   const u = AUTH.user(), p = AUTH.getProfile(), list = collect(), ss = subjectStats(list);
   const all = list.map(x => x.r.pct), avg = all.length ? all.reduce((a, b) => a + b, 0) / all.length : 0;
   const recent = list.slice().reverse().slice(0, 8), nm = p.name || u.name || '';
-  app.innerHTML = `<h1>My profile</h1>${resumeBanner()}${legacyBanner()}
+  app.innerHTML = `<h1>My profile</h1>${legacyBanner()}
   <div class="grid g2">
     <div class="card"><div class="acct"><span class="avatar">${esc((nm || u.email).trim().charAt(0).toUpperCase())}</span>
       <div style="min-width:0"><b>${esc(nm || 'Student')}</b><div class="muted small ubemail">${esc(u.email)}</div><div class="small" id="syncline"></div></div></div>
@@ -1637,7 +1750,7 @@ function viewProfile() {
       : '<p class="muted">No tests yet — take your first test and your numbers appear here.</p><a class="btn pri" href="#/">Pick a subject</a>'}</div>
   </div>
   ${ss.length ? `<div class="card" style="margin-top:16px"><h3>Subject-wise progress</h3><div class="tscroll"><table><tr><th>Subject</th><th>Tests</th><th>Best</th><th>Average</th><th>Latest</th><th>Grade (best)</th></tr>
-    ${ss.map(x => `<tr><td>${x.s.icon} <a href="#/subject/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td><span class="chip ${gradeOf(x.best).min >= 45 ? 'ok' : gradeOf(x.best).min >= BOARD.passPercent ? 'warn' : 'bad'}">${gradeOf(x.best).label}</span></td></tr>`).join('')}</table></div>
+    ${ss.map(x => `<tr><td>${x.s.icon} <a href="#/subject/${x.s.key}">${esc(x.s.name)}</a></td><td>${x.n}</td><td>${fmt(x.best)}%</td><td>${fmt(x.avg)}%</td><td>${fmt(x.latest)}%</td><td><span class="chip ${x.best >= BOARD.passPercent ? 'ok' : 'bad'}">${gradeOf(x.best).label}</span></td></tr>`).join('')}</table></div>
     <p class="small muted" style="margin-bottom:0">Chapter-wise detail is on the <a href="#/progress">Progress</a> page and on each report card.</p></div>` : ''}
   ${recent.length ? `<div class="card" style="margin-top:16px"><h3>Recent results</h3><div class="tscroll"><table><tr><th>Date</th><th>Paper</th><th>Score</th><th></th></tr>
     ${recent.map(x => `<tr><td class="nowrap">${dateStr(x.a.submittedAt)}</td><td>${esc(x.P.title)}<div class="small muted">${esc(modeLabel(x.P, x.a.mode))}</div></td><td class="nowrap">${fmt(x.r.got)} / ${x.r.total} (${fmt(x.r.pct)}%)</td><td class="right nowrap"><a class="btn sm" href="#/result/${x.a.id}">Solutions</a> <a class="btn sm" href="#/report/${x.a.id}">Report</a></td></tr>`).join('')}</table></div></div>` : ''}
@@ -1676,7 +1789,7 @@ AUTH.on(ev => {
 });
 window.addEventListener('storage', e => { if (e.key === 'ssc.session') location.reload(); });
 /* a newer deploy (tools/stamp-version.js writes version.json and the bw-version meta): load it, so no one keeps using old files.
-   Never in the middle of a test: then a note says it loads after you submit. Reloads once per version, so a stale cache cannot loop. */
+   Never in the middle of a test (a reload would submit it): then a note says it loads after you submit. Reloads once per version, so a stale cache cannot loop. */
 (function watchVersion() {
   const mine = (document.querySelector('meta[name="bw-version"]') || {}).content;
   if (!mine || !/^https?:$/.test(location.protocol)) return;
@@ -1692,8 +1805,10 @@ window.addEventListener('storage', e => { if (e.key === 'ssc.session') location.
     if (!newer || note) return;
     note = document.createElement('div');
     note.className = 'vnote noprint'; note.setAttribute('role', 'status');
-    note.innerHTML = 'A new version of BoardWise is ready. It loads when you finish this test. <button type="button" class="btn sm">Load it now</button>';
-    note.querySelector('button').onclick = () => { if (!document.body.classList.contains('testing') || confirm('Reload now? Your answers so far are saved and the timer keeps running.')) { try { sessionStorage.setItem('bw_reloaded_for', newer); } catch (e) {} location.reload(); } };
+    const testing = document.body.classList.contains('testing');
+    note.innerHTML = 'A new version of BoardWise is ready. It loads when you finish this test.' + (testing ? '' : ' <button type="button" class="btn sm">Load it now</button>');
+    const btn = note.querySelector('button');
+    if (btn) btn.onclick = () => { try { sessionStorage.setItem('bw_reloaded_for', newer); } catch (e) {} location.reload(); };
     document.body.appendChild(note);
   };
   const check = now => fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => {

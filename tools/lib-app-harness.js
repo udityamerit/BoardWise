@@ -17,7 +17,7 @@ module.exports = function load() {
   let app = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
   const cut = app.lastIndexOf('app.innerHTML = \'<div class="empty">Loading');
   if (cut < 0) throw new Error('cannot find the end of js/app.js');
-  app = app.slice(0, cut) + '\nwindow.__X = { evaluate, qsOf, status, matchNum, need, groupBySec, paperById, flat, marksOf };\n})();';
+  app = app.slice(0, cut) + '\nwindow.__X = { evaluate, qsOf, status, matchNum, need, groupBySec, paperById, flat, marksOf, isBulkInsert };\n})();';
   vm.runInContext(app, sb, { filename: 'js/app.js' });
   return sb;
 };

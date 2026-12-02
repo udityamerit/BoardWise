@@ -5,7 +5,7 @@
      AIG.grade(items)              -> Promise<{ [qid]: { m, fb, steps, tip, missing, models } } | null>   items: [{ q, answer, key }]   (key = paperId::questionId, used to find the marking scheme)
      AIG.report({id,max,ai,human,models}) -> fire-and-forget: tells the service a student changed an AI mark (numbers only)
      AIG.photoReady()              -> Promise<boolean>: true when the service can read photos of handwriting (GET /health lists "transcribe")
-     AIG.transcribe(file)          -> Promise<{ text, legible, notes, truncated } | { error: 'off'|'image'|'busy'|'limit'|'signin'|'old'|'net' }>
+     AIG.transcribe(file)          -> Promise<{ text, legible, notes, truncated, device, seen, printed } | { error: 'off'|'image'|'busy'|'limit'|'signin'|'old'|'net' }>
                                       shrinks the photo in the browser (about 1400 px JPEG), sends it, and gets the handwriting back as TEXT for the
                                       student to check. The text is then marked like any typed answer; the photo is not kept anywhere.
      AIG.tutor(ctx, onText?)       -> Promise<{ reply } | { error: 'off'|'busy'|'limit'|'signin'|'old'|'net' }>
@@ -133,7 +133,8 @@ async function transcribe(file) {
   const headers = { 'Content-Type': 'application/json' };
   try { const t = window.AUTH && await window.AUTH.idToken(); if (t) headers.Authorization = 'Bearer ' + t; } catch (e) {}
   const r = await callService('/transcribe', { method: 'POST', headers, body: JSON.stringify({ image }) }, 90000);
-  if (r.body && typeof r.body.text === 'string') return { text: r.body.text.slice(0, 2500), legible: r.body.legible !== false, notes: String(r.body.notes || '').slice(0, 160), truncated: !!r.body.truncated };
+  if (r.body && typeof r.body.text === 'string') return { text: r.body.text.slice(0, 2500), legible: r.body.legible !== false, notes: String(r.body.notes || '').slice(0, 160), truncated: !!r.body.truncated,
+    device: r.body.device === 'confirmed' || r.body.device === 'suspected' ? r.body.device : '', seen: String(r.body.seen || '').slice(0, 120), printed: r.body.printed === true };
   if (r.status === 404) return { error: 'old' };
   if (r.status === 429) return { error: 'limit' };
   if (r.status === 401) return { error: 'signin' };
