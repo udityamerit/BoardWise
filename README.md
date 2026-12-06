@@ -31,7 +31,7 @@ The site opens on three tracks: **NEET**, **JEE** and **Board** preparation.
 - **Instant marking**: MCQs and short answers auto-marked; written answers checked against model answers
 - **AI examiner and AI tutor** (optional), with a built-in rule-based fallback
 - **Photo answers**: photograph a handwritten page with the in-test camera and convert it to text
-- **Honest tests**: pasted and auto-filled text is refused, leaving the test screen submits the test with no resume, and a phone or screen seen in an answer photo ends the test and is recorded as cheating
+- **Honest tests**: pasted and auto-filled text is refused, closing, refreshing or opening another page submits the test with no resume, a screen that only turns off does not (the phone's sleep is detected; use of another app or tab gets three warnings, then submits), and a phone or screen seen in an answer photo ends the test and is recorded as cheating
 - **Worked solutions**, grades, printable report cards and CSV export
 - **Progress dashboard**: score trends, weak chapters, streaks, time and pace analysis
 - **Weak-chapter practice** sets

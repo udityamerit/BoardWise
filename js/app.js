@@ -475,12 +475,40 @@ const exitFull = () => { if (fsEl()) fsCall(document, ['exitFullscreen', 'webkit
 /* how: 'user' (Submit button), 'time' (clock ran out), 'left' (the student left the test screen) */
 function submitTest(A, at, how) {
   A.submittedAt = Math.min(at, A.endsAt); A.v = 2;
+  delete A.away;
   if (how === 'time') A.timedOut = true;
   if (how === 'left') A.left = true;
   const all = rawAttempts();
   if (!all.some(a => a.id === A.id)) saveAttempts([A].concat(all));
   saveActive(null);
 }
+
+/* ---------- the test page going out of view ---------- */
+/* A page hidden because the SCREEN WENT OFF looks, to the browser, exactly like one hidden because the student opened another app
+   or tab. The phone itself tells them apart: with the screen off it falls asleep, and the clock that counts only awake time
+   (performance.now) stops while the wall clock (Date.now) carries on. So  time asleep = time away − time awake.
+     blink  gone for under 3 s (a swipe, a panel pulled down): ignored
+     off    asleep for most of the time away: the screen was off; nothing is counted against the student, however often
+     warn   the phone stayed awake (or its clock cannot say): an app or tab may have been used; a warning, the student confirms
+     left   the 4th warning: submitted
+   Nothing is submitted just because the page went out of view. */
+const AWAY = { blink: 3000, sleepMin: 10000, awakeMax: 60000, warnings: 3 };
+function awayVerdict(awayMs, awakeMs, warned) {
+  const slept = Math.max(0, awayMs - awakeMs);
+  if (!(awayMs >= AWAY.blink)) return 'blink';
+  if (slept >= AWAY.sleepMin && slept * 2 >= awayMs && awakeMs <= AWAY.awakeMax) return 'off';
+  return warned >= AWAY.warnings ? 'left' : 'warn';
+}
+/* what the absences of a finished test were: screen-off ones (free) and the ones that were warned about */
+function awayStats(A) {
+  const a = A.aw || [], off = a.filter(x => x.k === 'off'), bad = a.filter(x => x.k === 'warn' || x.k === 'left'), sum = l => l.reduce((s, x) => s + (x.s || 0), 0);
+  return { off: off.length, offS: sum(off), bad: bad.length, badS: sum(bad) };
+}
+const awayNote = A => {
+  const s = awayStats(A); if (!s.off && !s.bad) return '';
+  return `<div class="awaynote small" role="note">${s.off ? `<p>🌙 Your screen turned off ${s.off} time(s), ${dur(s.offS)} in all. The test kept running and nothing was counted against you.</p>` : ''}${s.bad ? `<p><b>⚠ This page was out of view ${s.bad} time(s), ${dur(s.badS)} in all, without the screen being off.</b> Another app or tab may have been used. This is recorded in the report.</p>` : ''}</div>`;
+};
+const awayChip = A => awayStats(A).bad ? ` <span class="chip warn">away from the test ×${awayStats(A).bad}</span>` : '';
 
 /* A phone or screen seen in an answer photo ends the test, and the attempt records it for the report. The photo is read in the
    background, so this also marks a test that was submitted while it was being read. */
@@ -510,11 +538,17 @@ function route(keepScroll) {
   const [a, b] = h.split('/');
   if (testOff) { const f = testOff; testOff = null; const sent = f(a === 'test'); if (sent && !(a === 'result' && b === sent)) return go('#/result/' + sent); }   // moved to another page: submitted
   const authed = !!AUTH.user();
-  /* a saved test this page did not start was abandoned (page closed, refreshed or killed by the phone): submit what was saved */
+  /* a saved test this page did not start was abandoned (page closed or refreshed): submit what was saved.
+     But if the page was out of view when it died (the phone freed its memory while the screen was off), it was not closed on
+     purpose: the test carries on, and viewTest judges the time away like any other. */
   const left = authed && active();
   if (left && left.id !== liveId) {
-    submitTest(left, left.lastAt || Date.now(), 'left');
-    if (location.hash !== '#/result/' + left.id) return go('#/result/' + left.id);
+    if (left.away && Date.now() < left.endsAt) { liveId = left.id; if (a !== 'test') return go('#/test'); }
+    else {
+      if (left.away) submitTest(left, left.endsAt, 'time');   // the clock ran out while the page was out of view
+      else submitTest(left, left.lastAt || Date.now(), 'left');
+      if (location.hash !== '#/result/' + left.id) return go('#/result/' + left.id);
+    }
   }
   document.body.classList.toggle('authed', authed);
   document.body.classList.toggle('testing', authed && a === 'test');
@@ -857,7 +891,7 @@ function viewInstr(id) {
       ${all.every(q => q.type === 'mcq') ? '<li>Every question is a multiple-choice question and is <b>marked automatically</b> the moment you submit, with a worked solution for each.</li>' : `<li>MCQs and short numeric/word answers are <b>marked automatically</b>. Written answers are <b>checked automatically</b> against the model answer when you submit (final answers and key points). Drawings, proofs and long explanations cannot be checked by a computer, so for those you award your own marks — be honest, that is what makes the score useful. You can always correct the marks of any written answer in the review.</li>`}
       <li>Use the palette to jump between questions and the flag button to mark questions for review.</li>
       <li>The test opens in <b>full screen</b> where your device allows it, and stays there until you submit. If you leave full screen the test is frozen, and submitted after 10 seconds unless you go back to full screen.</li>
-      <li><b>Stay on the test screen until you finish.</b> If you switch to another tab or app, lock your phone, take a call, close or refresh the page, or open another page, the test is <b>submitted at once</b>. It cannot be resumed.</li>
+      <li><b>Stay on the test screen until you finish.</b> Closing or refreshing the page, or opening another page of the site, <b>submits the test at once</b>, and it cannot be resumed. If your <b>screen turns off</b>, just wake it and carry on: the clock keeps running and nothing is counted against you. If the test goes out of view while your phone stays awake (another app or tab), you get <b>${AWAY.warnings} warnings</b>, and after that the test is submitted. All of this is recorded in your report.</li>
       <li><b>Type your own answers.</b> Pasted and auto-filled text is not accepted.</li>
       ${all.some(q => q.type === 'self') ? '<li><b>Written on paper?</b> Use <b>Take a photo</b> under a written answer: the camera opens inside the test (saved pictures and screenshots cannot be uploaded). Show only your written page. If a phone, screen or other electronic device is seen, the test is submitted and your report records <b>cheating</b>.</li>' : ''}
       <li>Pass mark: <b>${BOARD.passPercent}%</b>. A score below it is shown as <b>Failed</b>. The result shows grade, section-wise and chapter-wise performance, and you can print a report card.</li>
@@ -895,16 +929,17 @@ function viewTest() {
   app.innerHTML = `
   <div class="tbar"><div><h2>${esc(P.title)}</h2><span class="muted small">${esc(modeLabel(P, A.mode))} · ${marksOf(qs)} marks · ${diffMix(qs).easy} Easy + ${diffMix(qs).medium} Medium${variantLabel(A) ? ` · <b>${esc(variantLabel(A))}</b>` : ''}</span></div>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${hasHindiQs(P) ? langPicker() : ''}<span class="timer" id="timer">--:--:--</span><button class="btn pri" id="submit">Submit test</button></div></div>
-  <div class="leavewarn" role="note">⚠ <b>Do not leave this screen.</b> Switching tab or app, locking the phone, closing or refreshing submits the test. It cannot be resumed. Keep your screen on.</div>
+  <div class="leavewarn" role="note">⚠ <b>Stay on this screen.</b> If your screen simply turns off, wake it and carry on: the test keeps running. Opening another app, tab or page is checked and recorded, and can submit the test. Closing or refreshing submits it, and it cannot be resumed.<div id="wakenote"></div></div>
   <div class="tlayout"><div class="card" id="qbox"></div>
     <aside class="card pal"><h3>Question palette</h3><div id="palette"></div>
       <div id="pace" class="pace small"></div>
       <div class="legend"><span><i style="background:var(--ok-l)"></i>Answered</span><span><i style="background:var(--warn-l)"></i>Seen</span><span><i></i>Not seen</span><span><i style="background:var(--bad)"></i>Flagged</span></div></aside></div>`;
   /* Answers are stamped (A.ats) and merged with the stored copy on every save, so a second tab or a phone tab
      restored from the background can never overwrite a newer answer. A.tq = seconds spent per question. */
-  A.ats = A.ats || {}; A.tq = A.tq || {}; A.chg = A.chg || {};
+  A.ats = A.ats || {}; A.tq = A.tq || {}; A.chg = A.chg || {}; A.aw = A.aw || [];
   let flush = () => {};   // writes whatever is typed in the answer box into the saved answers (set by draw)
   let done = false, lastT = Date.now(), undo = null, tcount = 0, away = 0, askingUntil = 0;
+  let hideAt = 0, hideM = 0, hideFull = false, quietUntil = 0, awayEl = null;   // the page out of view: since when (wall clock, awake clock), was it full screen; the box asking about it
   const stored = () => { const S = active(); return !!S && S.id === A.id; };   // false once another tab has submitted this test
   const pull = () => {
     const S = active(); if (!S || S.id !== A.id) return;
@@ -919,6 +954,7 @@ function viewTest() {
   const save = () => { if (done || !stored()) return; pull(); A.lastAt = Date.now(); saveActive(A); };
   const lap = () => { // credit the time since the last lap to the question on screen (only while the page is visible)
     const now = Date.now(), d = Math.min(now - lastT, 120000); lastT = now;
+    if (hideAt || awayEl) return;   // time away, or answering for it, is not time on the question
     if (d > 0 && !done) { const id = qs[A.cur].id; A.tq[id] = (A.tq[id] || 0) + d / 1000; }
   };
   const timer = document.getElementById('timer');
@@ -946,14 +982,15 @@ function viewTest() {
     if (done) return false;
     const mine = stored();
     if (mine) { flush(); lap(); }
-    done = true; clearInterval(tick); clearTimeout(away); unlock(); exitFull();
+    done = true; clearInterval(tick); clearTimeout(away); unlock(); dropAway(); exitFull();
     const m = document.getElementById('submodal'); if (m) m.remove();
+    delete A.away;
     if (mine) submitTest(A, Date.now(), how);
     return true;
   }
   function doSubmit(how) {
     if (!end(how)) return;
-    if (how === 'time') alert('Time is up — your test has been submitted.');
+    if (how === 'time' && !document.hidden) alert('Time is up — your test has been submitted.');
     go('#/result/' + A.id);
   }
   function nav(i) { flush(); lap(); A.cur = i; save(); draw(); }
@@ -980,23 +1017,75 @@ function viewTest() {
   }
   document.getElementById('submit').onclick = finish;
 
-  /* Leaving the test screen submits at once: another tab or app, screen lock, home button (visibilitychange), closing or
-     refreshing (pagehide), or another window taking over while this one stays visible, e.g. split screen (blur; the short wait
-     ignores a focus that comes straight back). Opening another page of the site is handled by testOff, called from route(). */
+  /* Leaving the test screen for another page of the site, closing it, or refreshing it submits at once (pagehide, and testOff, called
+     from route()). Another window taking over while this one stays visible, e.g. split screen, does too (blur; the short wait
+     ignores a focus that comes straight back).
+     The page going OUT OF VIEW (visibilitychange) does not: that is also what a screen turning off looks like. The test keeps
+     running, the time away is measured, and when the student is back it is judged (see awayVerdict): screen off, carry on;
+     phone stayed awake, a warning; a warning too many, submitted. */
   const leave = () => { if (end('left')) go('#/result/' + A.id); };
-  const onVis = () => { if (document.hidden) leave(); };
-  const onPageHide = () => { end('left'); };
-  const onBlur = () => { clearTimeout(away); away = setTimeout(() => { if (Date.now() < askingUntil) return onBlur(); if (!document.hasFocus()) leave(); }, 1500); };
+  const dropAway = () => { if (awayEl) awayEl.remove(); awayEl = null; };
+  const toast = html => {
+    const t = document.createElement('div'); t.className = 'awaytoast'; t.setAttribute('role', 'status'); t.innerHTML = html;
+    document.body.appendChild(t); setTimeout(() => t.remove(), 9000);
+  };
+  const goAway = () => {
+    if (done || hideAt || !stored()) return;
+    flush(); lap();
+    hideAt = Date.now(); hideM = performance.now(); hideFull = !!fsEl();
+    clearTimeout(away);
+    A.away = hideAt; save();   // written now: the phone may freeze or discard the page before it is seen again
+  };
+  const comeBack = () => {
+    if (done || !hideAt) return;
+    const t0 = hideAt, wall = Date.now() - t0, awake = performance.now() - hideM, wasFull = hideFull;
+    hideAt = 0; lastT = Date.now(); quietUntil = lastT + 3000; delete A.away;
+    if (!stored()) return;   // another tab has submitted it
+    keepAwake();
+    if (Date.now() >= A.endsAt) return doSubmit('time');
+    judge(t0, wall, awake, wasFull);
+  };
+  /* wall = time away, awake = how much of it the phone was awake. A page that was killed while away has no awake clock: it counts as awake. */
+  function judge(at, wall, awake, wasFull) {
+    const warned = A.aw.filter(x => x.k === 'warn').length, k = awayVerdict(wall, awake, warned);
+    const rec = { at, s: Math.round(wall / 1000), z: Math.round(Math.max(0, wall - awake) / 1000), k };
+    A.aw.push(rec); A.hid = (A.hid || 0) + rec.s; save();
+    const back = () => { if (wasFull && !fsEl() && !done) frozen(30); };   // full screen is lost when the phone sleeps: ask for it back
+    if (k === 'blink') return back();
+    if (k === 'off') { toast(`🌙 Welcome back. Your screen was off for <b>${dur(rec.s)}</b>. The test kept running.`); return back(); }
+    if (k === 'left') return leave();
+    askAway(rec, warned + 1, back);
+  }
+  function askAway(rec, n, after) {
+    dropAway();
+    awayEl = document.createElement('div'); awayEl.className = 'modal lockbox awaybox';
+    awayEl.innerHTML = `<div class="card mbox" role="alertdialog" aria-modal="true" aria-label="Away from the test"><h3 style="margin-top:0">⚠ You were away from the test</h3>
+      <p>This page was out of view for <b>${dur(rec.s)}</b>, and your phone did not look asleep. This is <b>warning ${n} of ${AWAY.warnings}</b>${n >= AWAY.warnings ? ': the next time, the test is submitted at once' : ''}.</p>
+      <p class="small muted">The clock kept running. Opening another app, tab or website during a test is not allowed. This is recorded in your report.</p>
+      <div class="btnrow"><button class="btn pri" id="awaygo">My screen only turned off. I used nothing else</button><button class="btn" id="awayend">I used another app: submit my test</button></div></div>`;
+    document.body.appendChild(awayEl);
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    awayEl.querySelector('#awaygo').onclick = () => { rec.c = 1; dropAway(); lastT = Date.now(); save(); after(); };
+    awayEl.querySelector('#awayend').onclick = () => { rec.k = 'left'; dropAway(); leave(); };
+  }
+  const onVis = () => { if (document.hidden) goAway(); else comeBack(); };
+  const onPageHide = e => { if (!document.hidden && !e.persisted) end('left'); };   // closing or refreshing: the page is still in view. A page going away in the background is goAway's.
+  const onBlur = () => {
+    clearTimeout(away);
+    away = setTimeout(() => {
+      if (Date.now() < askingUntil) return onBlur();
+      if (document.hidden || hideAt || awayEl) return;   // going out of view is judged on the way back
+      if (Date.now() < quietUntil) return onBlur();     // the focus is still settling after waking the phone
+      if (!document.hasFocus()) leave();
+    }, 1500);
+  };
   const onFocus = () => clearTimeout(away);
   /* left full screen (Esc, back gesture): the questions are covered until the student returns; 10 seconds, then it is submitted */
-  let lock = null, lockTimer = 0, wake = null;
+  let lock = null, lockTimer = 0, wake = null, waking = false;
   const unlock = () => { clearInterval(lockTimer); if (lock) lock.remove(); lock = null; };
-  const onFull = () => {
-    if (done) return;
-    if (fsEl()) return unlock();
-    if (lock) return;
+  function frozen(secs) {
+    if (done || lock || fsEl()) return;
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-    let secs = 10;
     lock = document.createElement('div'); lock.className = 'modal lockbox';
     lock.innerHTML = `<div class="card mbox" role="alertdialog" aria-modal="true" aria-label="Test frozen"><h3 style="margin-top:0">⚠ You left full screen</h3>
       <p>The test is frozen. Return to full screen now, or it is submitted in <b id="locksec">${secs}</b> seconds.</p>
@@ -1004,19 +1093,37 @@ function viewTest() {
     document.body.appendChild(lock);
     lock.querySelector('#lockgo').onclick = enterFull;
     lockTimer = setInterval(() => {
-      if (Date.now() < askingUntil) return;   // answering the camera permission box
+      if (Date.now() < askingUntil || document.hidden || hideAt || awayEl) return;   // answering the camera permission box, or the page is away
       if (--secs <= 0) { unlock(); leave(); } else { const b = lock && lock.querySelector('#locksec'); if (b) b.textContent = secs; }
     }, 1000);
+  }
+  const onFull = () => {
+    if (done) return;
+    if (fsEl()) return unlock();
+    if (hideAt) return;   // lost while out of view: asked for again on the way back
+    frozen(10);
   };
-  /* keep the screen on: a phone that locks while the student writes on paper would submit the test */
-  const keepAwake = () => { if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { if (done) w.release(); else wake = w; }).catch(() => {}); };
+  /* keep the screen on: a phone that goes to sleep while the student writes on paper is the usual reason for time away.
+     The browser drops the lock whenever the page is hidden, so it is taken again on every return. */
+  const wakeNote = ok => { const n = document.getElementById('wakenote'); if (n) n.textContent = ok ? '' : 'Your browser cannot keep the screen on by itself: set your phone’s screen timeout to the longest time.'; };
+  const keepAwake = () => {
+    if (done || waking || document.hidden || (wake && !wake.released)) return;
+    if (!navigator.wakeLock) return wakeNote(false);
+    waking = true;
+    navigator.wakeLock.request('screen').then(w => {
+      waking = false;
+      if (done) return w.release();
+      wake = w; wakeNote(true);
+      w.addEventListener('release', () => { if (wake === w) wake = null; keepAwake(); });
+    }).catch(() => { waking = false; if (!document.hidden) wakeNote(false); });
+  };
   const noCopy = e => e.preventDefault();   // no copying questions out, no long-press / right-click menu
   const listen = on => {
     const f = on ? 'addEventListener' : 'removeEventListener';
     document[f]('visibilitychange', onVis); window[f]('pagehide', onPageHide); window[f]('blur', onBlur); window[f]('focus', onFocus);
     document[f]('fullscreenchange', onFull); document[f]('webkitfullscreenchange', onFull);
     ['copy', 'cut', 'contextmenu'].forEach(ev => document[f](ev, noCopy));
-    if (on) keepAwake(); else { unlock(); if (wake) wake.release().catch(() => {}); wake = null; }
+    if (on) keepAwake(); else { unlock(); dropAway(); if (wake) wake.release().catch(() => {}); wake = null; }
   };
   listen(true);
   /* staying = the same test is only being redrawn (question language changed). Returns the attempt id if this submitted it. */
@@ -1171,6 +1278,8 @@ function viewTest() {
   }
   updTimer(); tick = setInterval(updTimer, 1000);
   draw();
+  /* this page was started again after the old one died out of view (route() let it carry on): there is no awake clock, so it counts as awake */
+  if (A.away && !done) { const t0 = A.away, wall = Date.now() - t0; delete A.away; quietUntil = Date.now() + 3000; judge(t0, wall, wall, false); }
 }
 
 /* ---------- result ---------- */
@@ -1196,7 +1305,7 @@ function viewResult(id) {
   const P = paperById(A.paperId);
   const S = subj(P.subject);
   app.innerHTML = `<div class="crumbs"><a href="#/">Subjects</a> › <a href="#/subject/${S.key}">${esc(S.name)}</a> › Result</div>
-    <h1>Result — ${esc(P.title)}</h1>${cheatNote(A)}<div id="sum"></div>${hasHindiQs(P) ? langPicker() : ''}<div id="rev"></div>`;
+    <h1>Result — ${esc(P.title)}</h1>${cheatNote(A)}${awayNote(A)}<div id="sum"></div>${hasHindiQs(P) ? langPicker() : ''}<div id="rev"></div>`;
   let filter = 'all';
   let aiState = null;   // null | 'run' | 'fail'
   const aiLive = () => location.hash === '#/result/' + A.id;
@@ -1460,7 +1569,7 @@ function deletedBlock(subjectKey) {
   <table class="rtab stack"><tr><th>Paper</th><th>Taken on</th><th>Marks</th><th>Deleted on</th></tr>
   ${list.map(a => { const d = a.deleted, ok = d.pct >= BOARD.passPercent; return `<tr><td data-l="Paper">${esc(d.title)}<div class="small muted">${esc(d.mode)}</div><div class="small muted">${esc(d.board)}</div></td>
     <td data-l="Taken on">${when(a.submittedAt)}</td>
-    <td data-l="Marks"><span class="nowrap"><b>${fmt(d.got)} / ${d.total}</b> (${fmt(d.pct)}%)</span> <span class="chip ${ok ? 'ok' : 'bad'}">${ok ? 'Passed' : 'Failed'}</span>${d.pending ? ' <span class="chip warn">needs your marks</span>' : ''}${a.left ? ' <span class="chip gray">auto-submitted: left the test</span>' : ''}${a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td>
+    <td data-l="Marks"><span class="nowrap"><b>${fmt(d.got)} / ${d.total}</b> (${fmt(d.pct)}%)</span> <span class="chip ${ok ? 'ok' : 'bad'}">${ok ? 'Passed' : 'Failed'}</span>${d.pending ? ' <span class="chip warn">needs your marks</span>' : ''}${a.left ? ' <span class="chip gray">auto-submitted: left the test</span>' : ''}${awayChip(a)}${a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td>
     <td data-l="Deleted on">${when(d.at)}</td></tr>`; }).join('')}</table>`;
 }
 const deletedCard = key => { const h = deletedBlock(key); return h ? `<div class="card" style="margin-top:16px;margin-bottom:16px">${h}</div>` : ''; };
@@ -1472,7 +1581,7 @@ function viewHistory() {
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><a class="btn" href="#/progress">📈 Progress</a><button class="btn" id="csv">⬇ Export CSV</button></div>
     <div class="card"><div class="tscroll"><table><tr><th>Date</th><th>Paper</th><th>Score</th><th>Grade</th><th></th></tr>
     ${arr.map(a => { const P = paperById(a.paperId); const r = evaluate(a), g = gradeOf(r.pct);
-      return `<tr><td class="nowrap">${new Date(a.submittedAt).toLocaleString(LOC())}</td><td>${esc(P.title)}<div class="small muted">${esc(modeLabel(P, a.mode))}${variantLabel(a) ? ' · ' + esc(variantLabel(a)) : ''}</div></td><td class="nowrap">${fmt(r.got)} / ${r.total} (${fmt(r.pct)}%)</td><td>${g.label}${r.selfPending ? ' <span class="chip warn">needs your marks</span>' : ''}${a.left ? ' <span class="chip gray">auto-submitted: left the test</span>' : ''}${a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td>
+      return `<tr><td class="nowrap">${new Date(a.submittedAt).toLocaleString(LOC())}</td><td>${esc(P.title)}<div class="small muted">${esc(modeLabel(P, a.mode))}${variantLabel(a) ? ' · ' + esc(variantLabel(a)) : ''}</div></td><td class="nowrap">${fmt(r.got)} / ${r.total} (${fmt(r.pct)}%)</td><td>${g.label}${r.selfPending ? ' <span class="chip warn">needs your marks</span>' : ''}${a.left ? ' <span class="chip gray">auto-submitted: left the test</span>' : ''}${awayChip(a)}${a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td>
       <td class="right nowrap"><a class="btn sm" href="#/result/${a.id}">View</a> <a class="btn sm" href="#/report/${a.id}">Report</a> <button class="btn sm danger" data-del="${a.id}">Delete</button></td></tr>`; }).join('')}</table></div></div>`
     : '<div class="card empty">You have not taken any test yet.<br><br><a class="btn pri" href="#/">Pick a subject</a></div>');
   const csv = document.getElementById('csv'); if (csv) csv.onclick = exportCSV;
@@ -1486,7 +1595,7 @@ function exportCSV() {
   attempts().slice().reverse().forEach(a => {
     const P = paperById(a.paperId), r = evaluate(a), g = gradeOf(r.pct);
     rows.push([new Date(a.submittedAt).toISOString().slice(0, 16).replace('T', ' '), st.name, st.email, subj(P.subject).name, P.title, modeLabel(P, a.mode) + (variantLabel(a) ? ' · ' + variantLabel(a) : ''),
-      fmt(r.got), r.total, fmt(r.pct), g.label, r.pct >= BOARD.passPercent ? 'Passed' : 'Failed', Math.round(r.secsTaken / 60), Math.round(r.secsTaken), r.acc == null ? '' : fmt(Math.round(r.acc)), fmt(Math.round(r.attemptRate)), r.selfPending, a.cheat ? 'Cheating: electronic device seen in a photo' : a.left ? 'Left the test screen' : '']);
+      fmt(r.got), r.total, fmt(r.pct), g.label, r.pct >= BOARD.passPercent ? 'Passed' : 'Failed', Math.round(r.secsTaken / 60), Math.round(r.secsTaken), r.acc == null ? '' : fmt(Math.round(r.acc)), fmt(Math.round(r.attemptRate)), r.selfPending, [a.cheat ? 'Cheating: electronic device seen in a photo' : a.left ? 'Left the test screen' : '', awayStats(a).bad ? 'Away from the test ' + awayStats(a).bad + ' time(s)' : ''].filter(Boolean).join('; ')]);
   });
   const blob = new Blob(['﻿' + rows.map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'boardwise-results.csv';
@@ -1548,7 +1657,7 @@ function timePanel(A, r) {
   if (r.tracked) {
     const tq = A.tq || {}, focus = Object.values(tq).reduce((a, b) => a + b, 0);
     tiles.push(tile(dur(focus), 'focused time', 'Time with this page open and in front of you'));
-    if (A.hid > 5) tiles.push(tile(dur(A.hid), 'time away', 'Time this page was in the background (another app or tab)'));
+    if (A.hid > 5) tiles.push(tile(dur(A.hid), 'time away', 'Time this page was out of view (screen off, another app or tab)'));
     if (r.changes) tiles.push(tile(r.changes, 'answers changed'));
     const timed = r.rows.map((x, i) => Object.assign({ n: i + 1 }, x)).filter(x => x.t > 0);
     const mx = Math.max(1, ...timed.map(x => x.t)), avg = timed.length ? timed.reduce((a, x) => a + x.t, 0) / timed.length : 0;
@@ -1722,7 +1831,7 @@ function viewSubjectReport(key) {
     ${list.map((x, i) => ({ x, n: i + 1 })).reverse().map(({ x, n }) => `<tr><td data-l="Test">${n}</td><td data-l="Date and time">${new Date(x.a.submittedAt).toLocaleString(LOC())}</td>
       <td data-l="Paper">${esc(x.P.title)}<div class="small muted">${esc(modeLabel(x.P, x.a.mode))}${variantLabel(x.a) ? ' · ' + esc(variantLabel(x.a)) : ''}</div></td>
       <td data-l="Marks" class="nowrap"><b>${fmt(x.r.got)} / ${x.r.total}</b> (${fmt(x.r.pct)}%)</td><td data-l="Time taken">${dur(x.r.secsTaken)}</td>
-      <td data-l="Result"><span class="chip ${x.r.pct >= BOARD.passPercent ? 'ok' : 'bad'}">${x.r.pct >= BOARD.passPercent ? 'Passed' : 'Failed'}</span>${x.r.selfPending ? ' <span class="chip warn">needs your marks</span>' : ''}${x.a.left ? ' <span class="chip gray">auto-submitted: left the test</span>' : ''}${x.a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td>
+      <td data-l="Result"><span class="chip ${x.r.pct >= BOARD.passPercent ? 'ok' : 'bad'}">${x.r.pct >= BOARD.passPercent ? 'Passed' : 'Failed'}</span>${x.r.selfPending ? ' <span class="chip warn">needs your marks</span>' : ''}${x.a.left ? ' <span class="chip gray">auto-submitted: left the test</span>' : ''}${awayChip(x.a)}${x.a.cheat ? ' <span class="chip bad">cheating: device in photo</span>' : ''}</td>
       <td class="noprint nowrap"><a class="btn sm" href="#/report/${x.a.id}">Report</a> <a class="btn sm" href="#/result/${x.a.id}">Solutions</a></td></tr>`).join('')}</table>
     ${deletedBlock(S.key)}
     ${list.length > 1 ? `<h3>Score trend</h3>${trendSvg(list.slice(-20).map(x => ({ v: x.r.pct, t: x.P.title, d: x.a.submittedAt })), 640, 190)}` : ''}
@@ -1757,7 +1866,7 @@ function viewReport(id) {
   const strong = chaps.slice(-2).reverse().filter(c => c[1].got / c[1].tot >= .6), weak = chaps.slice(0, 3).filter(c => c[1].got / c[1].tot < .6);
   app.innerHTML = `<div class="noprint" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><button class="btn pri" id="print">🖨 Print / Save as PDF</button><a class="btn" href="#/result/${A.id}">‹ Back to result</a></div>
   <div class="card report">${reportHead('Practice Test Report Card', [P])}
-    ${cheatNote(A)}
+    ${cheatNote(A)}${awayNote(A)}
     <table class="rinfo"><tr><td><b>Subject</b></td><td>${esc(S.name)}</td><td><b>Paper</b></td><td colspan="3">${esc(P.title)} — ${esc(modeLabel(P, A.mode))}${variantLabel(A) ? ' · ' + esc(variantLabel(A)) : ''}${P.kind === 'pyq' ? ' (Board ' + esc(P.year) + ', third-party copy)' : P.kind === 'practice' ? ' (practice set)' : ' (mock test)'}</td></tr>
     <tr><td><b>Date</b></td><td>${dateStr(A.submittedAt)}</td><td><b>Time taken</b></td><td>${dur(r.secsTaken)} of ${dur((A.endsAt - A.startedAt) / 1000)}</td><td><b>Pass mark</b></td><td>${BOARD.passPercent}%</td></tr></table>
     <div class="rscore"><div class="rbig"><b>${fmt(r.got)}</b> / ${r.total}</div><div class="rbig2">${fmt(r.pct)}%</div>
