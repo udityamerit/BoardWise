@@ -489,15 +489,15 @@ function submitTest(A, at, how) {
    (performance.now) stops while the wall clock (Date.now) carries on. So  time asleep = time away − time awake.
      blink  gone for under 3 s (a swipe, a panel pulled down): ignored
      off    asleep for most of the time away: the screen was off; nothing is counted against the student, however often
-     warn   the phone stayed awake (or its clock cannot say): an app or tab may have been used; a warning, the student confirms
-     left   the 4th warning: submitted
+     warn   the phone stayed awake (or its clock cannot say): an app or tab may have been used; a warning
+     left   the 3rd time (AWAY.times): submitted
    Nothing is submitted just because the page went out of view. */
-const AWAY = { blink: 3000, sleepMin: 10000, awakeMax: 60000, warnings: 3 };
+const AWAY = { blink: 3000, sleepMin: 10000, awakeMax: 60000, times: 3 };   // times: the test is submitted the 3rd time the phone stays awake while the page is away
 function awayVerdict(awayMs, awakeMs, warned) {
   const slept = Math.max(0, awayMs - awakeMs);
   if (!(awayMs >= AWAY.blink)) return 'blink';
   if (slept >= AWAY.sleepMin && slept * 2 >= awayMs && awakeMs <= AWAY.awakeMax) return 'off';
-  return warned >= AWAY.warnings ? 'left' : 'warn';
+  return warned + 1 >= AWAY.times ? 'left' : 'warn';
 }
 /* what the absences of a finished test were: screen-off ones (free) and the ones that were warned about */
 function awayStats(A) {
@@ -891,7 +891,7 @@ function viewInstr(id) {
       ${all.every(q => q.type === 'mcq') ? '<li>Every question is a multiple-choice question and is <b>marked automatically</b> the moment you submit, with a worked solution for each.</li>' : `<li>MCQs and short numeric/word answers are <b>marked automatically</b>. Written answers are <b>checked automatically</b> against the model answer when you submit (final answers and key points). Drawings, proofs and long explanations cannot be checked by a computer, so for those you award your own marks — be honest, that is what makes the score useful. You can always correct the marks of any written answer in the review.</li>`}
       <li>Use the palette to jump between questions and the flag button to mark questions for review.</li>
       <li>The test opens in <b>full screen</b> where your device allows it, and stays there until you submit. If you leave full screen the test is frozen, and submitted after 10 seconds unless you go back to full screen.</li>
-      <li><b>Stay on the test screen until you finish.</b> Closing or refreshing the page, or opening another page of the site, <b>submits the test at once</b>, and it cannot be resumed. If your <b>screen turns off</b>, just wake it and carry on: the clock keeps running and nothing is counted against you. If the test goes out of view while your phone stays awake (another app or tab), you get <b>${AWAY.warnings} warnings</b>, and after that the test is submitted. All of this is recorded in your report.</li>
+      <li><b>Stay on the test screen until you finish.</b> Closing or refreshing the page, or opening another page of the site, <b>submits the test at once</b>, and it cannot be resumed. If your <b>screen turns off</b>, just wake it and carry on: the clock keeps running and nothing is counted against you. If the test goes out of view while your phone stays awake (another app or tab), you get a warning, and if it happens <b>${AWAY.times} times</b> the test is submitted automatically. All of this is recorded in your report.</li>
       <li><b>Type your own answers.</b> Pasted and auto-filled text is not accepted.</li>
       ${all.some(q => q.type === 'self') ? '<li><b>Written on paper?</b> Use <b>Take a photo</b> under a written answer: the camera opens inside the test (saved pictures and screenshots cannot be uploaded). Show only your written page. If a phone, screen or other electronic device is seen, the test is submitted and your report records <b>cheating</b>.</li>' : ''}
       <li>Pass mark: <b>${BOARD.passPercent}%</b>. A score below it is shown as <b>Failed</b>. The result shows grade, section-wise and chapter-wise performance, and you can print a report card.</li>
@@ -1060,13 +1060,12 @@ function viewTest() {
     dropAway();
     awayEl = document.createElement('div'); awayEl.className = 'modal lockbox awaybox';
     awayEl.innerHTML = `<div class="card mbox" role="alertdialog" aria-modal="true" aria-label="Away from the test"><h3 style="margin-top:0">⚠ You were away from the test</h3>
-      <p>This page was out of view for <b>${dur(rec.s)}</b>, and your phone did not look asleep. This is <b>warning ${n} of ${AWAY.warnings}</b>${n >= AWAY.warnings ? ': the next time, the test is submitted at once' : ''}.</p>
+      <p>This page was out of view for <b>${dur(rec.s)}</b> (the screen turned off or another app was opened). <b>Warning ${n}.</b> If this happens ${AWAY.times} times, your test is submitted automatically.</p>
       <p class="small muted">The clock kept running. Opening another app, tab or website during a test is not allowed. This is recorded in your report.</p>
-      <div class="btnrow"><button class="btn pri" id="awaygo">My screen only turned off. I used nothing else</button><button class="btn" id="awayend">I used another app: submit my test</button></div></div>`;
+      <div class="btnrow"><button class="btn pri" id="awaygo">Continue the test</button></div></div>`;
     document.body.appendChild(awayEl);
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-    awayEl.querySelector('#awaygo').onclick = () => { rec.c = 1; dropAway(); lastT = Date.now(); save(); after(); };
-    awayEl.querySelector('#awayend').onclick = () => { rec.k = 'left'; dropAway(); leave(); };
+    awayEl.querySelector('#awaygo').onclick = () => { dropAway(); lastT = Date.now(); save(); after(); };
   }
   const onVis = () => { if (document.hidden) goAway(); else comeBack(); };
   const onPageHide = e => { if (!document.hidden && !e.persisted) end('left'); };   // closing or refreshing: the page is still in view. A page going away in the background is goAway's.

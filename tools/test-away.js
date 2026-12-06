@@ -11,16 +11,17 @@ const cases = [
   ['screen timed out for 2 minutes, phone slept after 5 s', 2 * M, 5 * S, 0, 'off'],
   ['screen off 30 s, slept after 12 s', 30 * S, 12 * S, 0, 'off'],
   ['screen off 10 minutes, still awake the first 20 s', 10 * M, 20 * S, 0, 'off'],
-  ['screen off again and again: never a warning', 3 * M, 8 * S, 3, 'off'],
+  ['screen off again and again: never a warning', 3 * M, 8 * S, AWAY.times, 'off'],
   ['another app for 90 s, phone awake the whole time', 90 * S, 90 * S, 0, 'warn'],
   ['another tab for 20 s', 20 * S, 20 * S, 0, 'warn'],
   ['a clock that cannot tell it slept (away = awake)', 5 * M, 5 * M, 1, 'warn'],
   ['app for 1 min, then the phone locked for 4 min (awake 60 s)', 5 * M, 60 * S, 0, 'off'],
   ['app for 90 s, then locked for 4 min (awake 90 s: too long awake)', 5.5 * M, 90 * S, 0, 'warn'],
   ['asleep only a little of the time away', 60 * S, 40 * S, 0, 'warn'],
-  ['second warning', 90 * S, 90 * S, 1, 'warn'],
-  ['third warning', 90 * S, 90 * S, 2, 'warn'],
-  ['fourth time: submitted', 90 * S, 90 * S, AWAY.warnings, 'left'],
+  ['first time: a warning', 90 * S, 90 * S, 0, 'warn'],
+  ['second time: a warning', 90 * S, 90 * S, 1, 'warn'],
+  ['third time: submitted', 90 * S, 90 * S, AWAY.times - 1, 'left'],
+  ['a short look the third time: still submitted', 20 * S, 20 * S, AWAY.times - 1, 'left'],
   ['awake clock a little ahead of the wall clock', 40 * S, 41 * S, 0, 'warn'],
   ['a page killed in the background (no awake clock: awake = away)', 8 * M, 8 * M, 0, 'warn'],
   ['clock set back while away', -5 * S, 0, 0, 'blink']
@@ -31,7 +32,7 @@ cases.forEach(([name, away, awake, warned, want]) => {
   if (got !== want) { bad++; console.log(`FAIL ${name}: expected ${want}, got ${got}`); }
 });
 /* the totals shown on the result and in the report */
-const st = awayStats({ aw: [{ k: 'off', s: 120 }, { k: 'off', s: 60 }, { k: 'blink', s: 2 }, { k: 'warn', s: 45, c: 1 }, { k: 'left', s: 30 }] });
+const st = awayStats({ aw: [{ k: 'off', s: 120 }, { k: 'off', s: 60 }, { k: 'blink', s: 2 }, { k: 'warn', s: 45 }, { k: 'left', s: 30 }] });
 const ok = st.off === 2 && st.offS === 180 && st.bad === 2 && st.badS === 75;
 if (!ok) { bad++; console.log('FAIL awayStats: ' + JSON.stringify(st)); }
 const none = awayStats({});
